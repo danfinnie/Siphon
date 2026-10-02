@@ -549,3 +549,10 @@ class TestMaxAgeDays:
     def test_must_be_positive(self):
         with pytest.raises(ValueError):
             FeedDefaults(max_age_days=0)
+
+
+class TestChimeDefaults:
+    def test_chime_is_off_by_default(self):
+        llm = LLMConfig()
+        assert llm.chime_on_cut is False
+        assert llm.chime_volume == 0.5

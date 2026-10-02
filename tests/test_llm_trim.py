@@ -36,7 +36,7 @@ class TestRunLLMTrim:
 
         run_llm_trim("/audio.mp3", feed, llm)
 
-        mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap)
+        mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap, chime=False, chime_volume=0.5)
 
     @patch("siphon.llm_trim.cut_segments")
     @patch("siphon.llm_trim.detect_ads")
@@ -217,3 +217,39 @@ class TestRunLLMTrim:
         assert len(audit["segments"]) == 2
         assert len(audit["high_confidence"]) == 1
         assert len(audit["marginal"]) == 1
+
+
+class TestChimeOptionsReachTheCutter:
+    @patch("siphon.llm_trim.cut_segments")
+    @patch("siphon.llm_trim.detect_ads")
+    @patch("siphon.llm_trim.transcribe")
+    def test_chime_options_are_passed_to_cut(self, mock_transcribe, mock_detect, mock_cut):
+        feed, _ = _make_feed()
+        llm = LLMConfig(chime_on_cut=True, chime_volume=0.4)
+        mock_transcribe.return_value = {
+            "text": "Welcome. Squarespace!", "segments": [], "language": "en", "duration": 300.0,
+        }
+        mock_detect.return_value = {
+            "segments": [{"start": 20.0, "end": 80.0, "type": "ad", "label": "x", "confidence": 0.9}]
+        }
+
+        run_llm_trim("/podcast.mp3", feed, llm)
+
+        assert mock_cut.call_args.kwargs["chime"] is True
+        assert mock_cut.call_args.kwargs["chime_volume"] == 0.4
+
+    @patch("siphon.llm_trim.cut_segments")
+    @patch("siphon.llm_trim.detect_ads")
+    @patch("siphon.llm_trim.transcribe")
+    def test_defaults_keep_existing_behaviour(self, mock_transcribe, mock_detect, mock_cut):
+        feed, llm = _make_feed()
+        mock_transcribe.return_value = {
+            "text": "Welcome. Squarespace!", "segments": [], "language": "en", "duration": 300.0,
+        }
+        mock_detect.return_value = {
+            "segments": [{"start": 20.0, "end": 80.0, "type": "ad", "label": "x", "confidence": 0.9}]
+        }
+
+        run_llm_trim("/podcast.mp3", feed, llm)
+
+        assert mock_cut.call_args.kwargs["chime"] is False

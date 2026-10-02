@@ -138,6 +138,10 @@ class LLMConfig(BaseModel):
     # ad goes with it. The cutter also drops content this short between cuts
     # or at either end of the file (never less than its own 1 s floor).
     merge_gap_seconds: float = Field(2.0, ge=0)
+    # Insert a short chime wherever an ad was cut, so you can hear that something was removed.
+    # One chime per cut: ads that were cut together get just one. mp3 and aac audio only.
+    chime_on_cut: bool = False
+    chime_volume: float = 0.5
     llm_concurrency: int = Field(3, validation_alias=AliasChoices("llm_concurrency", "claude_concurrency"))
 
 

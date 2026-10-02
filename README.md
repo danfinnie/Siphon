@@ -173,6 +173,8 @@ python -m pytest tests/
 | `llm` | `word_timestamps_max_minutes` | `45` | Max episode length for word-level timestamps |
 | `llm` | `confidence_threshold` | `0.75` | Minimum confidence to cut a detected segment |
 | `llm` | `merge_gap_seconds` | `2` | Detected ads this close together are cut as one chunk, gap included, and a weaker or shorter segment next to a sure ad goes with it |
+| `llm` | `chime_on_cut` | `false` | Insert a short chime wherever an ad was cut so you can hear it (one per cut; ads cut together get one). Audio-only mp3 and aac files only |
+| `llm` | `chime_volume` | `0.5` | Chime loudness, 0.05 to 0.9 |
 | `storage` | `max_disk_gb` | `1000` | Auto-prune oldest episodes when exceeded |
 | `storage` | `keep_inspection_data` | `false` | Keep each episode's original (pre-cut) audio and transcript for the Episodes page. Not counted towards `max_disk_gb`; removed when the episode is pruned |
 

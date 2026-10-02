@@ -273,6 +273,69 @@ def _keep_ranges(
     return len(merged), keep
 
 
+# Chime marking where an ad was cut: two soft bell notes (A5 then E6) with a short lead-in.
+CHIME_SECONDS = 1.7
+_CHIME_ENCODERS = {"mp3": ("libmp3lame", "128k"), "aac": ("aac", "96k")}
+
+
+def _chime_expression(volume: float) -> str:
+    """ffmpeg aevalsrc expression for the chime: decaying bell notes with a 3 ms attack."""
+    def note(freq: float, start: float) -> str:
+        u = f"(t-{start})"
+        partials = f"(sin(2*PI*{freq}*{u})+0.35*sin(4*PI*{freq}*{u})+0.12*sin(6*PI*{freq}*{u}))"
+        return f"if(gte(t\\,{start})\\,min(1\\,{u}*300)*exp(-4.5*{u})*{partials}\\,0)"
+    return f"{volume}*0.45*({note(880, 0.15)}+{note(1318.51, 0.40)})"
+
+
+def audio_stream_info(file_path: str) -> dict | None:
+    """Codec, sample rate and channels of the first audio stream, and whether there is real video."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=codec_type,codec_name,sample_rate,channels",
+        "-of", "json", file_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        streams = json.loads(result.stdout or "{}").get("streams", [])
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    audio = next((st for st in streams if st.get("codec_type") == "audio"), None)
+    if audio is None:
+        return None
+    return {
+        "codec": audio.get("codec_name"),
+        "sample_rate": int(audio.get("sample_rate") or 0),
+        "channels": int(audio.get("channels") or 0),
+        "has_video": has_real_video_stream(file_path),
+    }
+
+
+def make_chime(output_path: str, info: dict, volume: float = 0.5) -> float | None:
+    """Write the chime to ``output_path`` in the episode's codec, sample rate and channel count.
+
+    Matching the episode means it can be joined to the cut audio without re-encoding anything.
+    Returns the chime's length in seconds, or None if it could not be made.
+    """
+    encoder, bitrate = _CHIME_ENCODERS[info["codec"]]
+    volume = min(max(float(volume), 0.05), 0.9)   # 0.9 keeps the two overlapping notes from clipping
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", f"aevalsrc={_chime_expression(volume)}:s={info['sample_rate']}:d={CHIME_SECONDS}",
+        "-ac", str(info["channels"]), "-ar", str(info["sample_rate"]),
+        "-c:a", encoder, "-b:a", bitrate,
+        output_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+        if result.returncode != 0:
+            logger.warning("Could not make the chime: %s", result.stderr[-300:])
+            return None
+        return get_duration(output_path)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as exc:
+        logger.warning("Could not make the chime: %s", exc)
+        return None
+
+
 def _removed_ranges(kept: list[tuple[float, float]], total_duration: float) -> list[dict]:
     """The parts of ``[0, total_duration]`` not covered by ``kept`` (sorted, non-overlapping)."""
     removed = []
@@ -292,6 +355,9 @@ def cut_segments(
     output_path: str | None = None,
     merge_gap: float = 0.0,
     applied: list | None = None,
+    chime: bool = False,
+    chime_volume: float = 0.5,
+    report: dict | None = None,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -312,6 +378,12 @@ def cut_segments(
     If ``applied`` is a list, it is filled with the ranges that were actually removed
     (``{"start", "end"}`` in seconds on the original timeline): the cuts after merging,
     plus any scraps and keyframe-less pieces that were dropped with them.
+
+    With ``chime`` a short chime is inserted at every cut (including one at the very start or end
+    of the episode) so a listener can hear where an ad was removed. Ads that were merged into one
+    cut get one chime. It is only added to audio-only mp3 and aac files with a single audio
+    stream; for anything else the cut is made without it. If ``report`` is a dict it receives
+    ``chime_seconds`` and ``chime_count`` when chimes were inserted.
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -337,6 +409,15 @@ def cut_segments(
     if not content:
         raise RuntimeError(f"No audio or video streams found in {input_path}")
     expected_signature = _stream_signature(content)
+
+    chime_info = None
+    if chime:
+        info = audio_stream_info(input_path)
+        if (info and not info["has_video"] and len(content) == 1
+                and info["codec"] in _CHIME_ENCODERS and info["sample_rate"] > 0):
+            chime_info = info
+        else:
+            logger.info("Not adding a chime to %s: only audio-only mp3 and aac files are supported", input_path)
     maps = [arg for s in content for arg in ("-map", f"0:{s['index']}")]
 
     # Use temp dir for intermediate files
@@ -379,13 +460,37 @@ def cut_segments(
         if not segment_files:
             raise RuntimeError(f"No usable pieces left after cutting {input_path}")
 
-        # Create concat list file
+        chime_path = None
+        chime_length = 0.0
+        if chime_info is not None:
+            chime_path = os.path.join(tmpdir, f"chime{ext}")
+            made = make_chime(chime_path, chime_info, chime_volume)
+            if made is None:
+                chime_path = None   # carry on without it rather than fail the cut
+            else:
+                chime_length = made
+
+        # Concat list: the kept pieces in order, with a chime wherever something was removed
+        # (one per removed range, so ads cut together get one chime)
+        def _concat_line(path: str) -> str:
+            # ffmpeg concat requires forward slashes and escaped single quotes
+            escaped = path.replace("\\", "/").replace("'", "'\\''")
+            return f"file '{escaped}'\n"
+
         list_path = os.path.join(tmpdir, "concat.txt")
+        chimes_added = 0
+        prev_end = 0.0
         with open(list_path, "w", encoding="utf-8") as f:
-            for seg_path in segment_files:
-                # ffmpeg concat requires forward slashes and escaped single quotes
-                escaped = seg_path.replace("\\", "/").replace("'", "'\\''")
-                f.write(f"file '{escaped}'\n")
+            for seg_path, (start, end) in zip(segment_files, kept_ranges):
+                if chime_path is not None and start - prev_end > 0.01:
+                    f.write(_concat_line(chime_path))
+                    chimes_added += 1
+                f.write(_concat_line(seg_path))
+                prev_end = end
+            if chime_path is not None and total_duration - prev_end > 0.01:
+                f.write(_concat_line(chime_path))
+                chimes_added += 1
+        kept_duration += chimes_added * chime_length
 
         # Concat to temp file (not directly to output)
         temp_output = os.path.join(tmpdir, f"output{ext}")
@@ -421,4 +526,7 @@ def cut_segments(
         shutil.move(temp_output, final)
         if applied is not None:
             applied[:] = _removed_ranges(kept_ranges, total_duration)
+        if report is not None and chimes_added:
+            report["chime_seconds"] = chime_length
+            report["chime_count"] = chimes_added
         return final

@@ -74,6 +74,7 @@ class TestOutputIsDecodedAsUtf8:
         lambda: cutter.validate_file("/f.mp3") if os.path.exists("/f.mp3") else None,
         lambda: cutter.extract_audio("/f.mp3", "/o.wav"),
         lambda: cutter.has_real_video_stream("/f.mp3"),
+        lambda: cutter.audio_stream_info("/f.mp3"),
     ])
     def test_cutter_calls_decode_as_utf8(self, call):
         with patch("siphon.cutter.subprocess.run", return_value=MagicMock(returncode=0, stdout="1.0", stderr="")) as run, \

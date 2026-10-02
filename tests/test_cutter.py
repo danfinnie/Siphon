@@ -197,6 +197,43 @@ class TestKeepRanges:
         assert keep == [(0.0, 10.0), (60.0, 100.0)]
 
 
+class TestCutSegmentsApplied:
+    """cut_segments reports what it really removed, for the Episodes page."""
+
+    @staticmethod
+    def _run(segments, applied, total=600.0, kept=None, **kwargs):
+        # kept: expected output length, so the post-cut duration check passes
+        audio = [{"index": 0, "codec_type": "audio", "codec_name": "mp3"}]
+        with patch("shutil.move"), \
+             patch("siphon.cutter.validate_file", return_value=True), \
+             patch("siphon.cutter.get_duration",
+                   side_effect=lambda p: total if p == "/tmp/test.mp3" else kept), \
+             patch("siphon.cutter._content_streams", return_value=audio), \
+             patch("siphon.cutter.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stderr="")
+            cut_segments("/tmp/test.mp3", segments, output_path="/tmp/out.mp3", applied=applied, **kwargs)
+
+    def test_reports_merged_ranges(self):
+        applied = []
+        self._run([{"start": 100, "end": 130}, {"start": 130.5, "end": 160}, {"start": 300, "end": 330}],
+                  applied, kept=510.0)
+        assert applied == [{"start": 100, "end": 160}, {"start": 300, "end": 330}]
+
+    def test_reports_merge_gap_and_edge_scraps(self):
+        applied = []
+        self._run([{"start": 1.5, "end": 130}, {"start": 131.5, "end": 160}, {"start": 300, "end": 599}],
+                  applied, kept=140.0, merge_gap=2.0)
+        assert applied == [{"start": 0.0, "end": 160}, {"start": 300, "end": 600.0}]
+
+    def test_left_alone_when_there_is_nothing_to_cut(self):
+        applied = [{"start": 1, "end": 2}]
+        assert cut_segments("/tmp/test.mp3", [], applied=applied) == "/tmp/test.mp3"
+        assert applied == [{"start": 1, "end": 2}]
+
+    def test_optional(self):
+        self._run([{"start": 100, "end": 130}], None, kept=570.0)
+
+
 # ------------------------------------------------------------------ #
 # Integration tests with real ffmpeg
 # ------------------------------------------------------------------ #

@@ -273,11 +273,25 @@ def _keep_ranges(
     return len(merged), keep
 
 
+def _removed_ranges(kept: list[tuple[float, float]], total_duration: float) -> list[dict]:
+    """The parts of ``[0, total_duration]`` not covered by ``kept`` (sorted, non-overlapping)."""
+    removed = []
+    prev_end = 0.0
+    for start, end in kept:
+        if start - prev_end > 0.01:
+            removed.append({"start": prev_end, "end": start})
+        prev_end = end
+    if total_duration - prev_end > 0.01:
+        removed.append({"start": prev_end, "end": total_duration})
+    return removed
+
+
 def cut_segments(
     input_path: str,
     segments: list[dict],
     output_path: str | None = None,
     merge_gap: float = 0.0,
+    applied: list | None = None,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -294,6 +308,10 @@ def cut_segments(
     Content left between cuts that is ``merge_gap`` seconds or shorter is cut
     along with them (see ``_keep_ranges``), so back-to-back ads don't leave a
     sliver of audio behind.
+
+    If ``applied`` is a list, it is filled with the ranges that were actually removed
+    (``{"start", "end"}`` in seconds on the original timeline): the cuts after merging,
+    plus any scraps and keyframe-less pieces that were dropped with them.
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -325,6 +343,7 @@ def cut_segments(
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create individual segment files
         segment_files = []
+        kept_ranges: list[tuple[float, float]] = []
         kept_duration = 0.0
         for i, (start, end) in enumerate(keep_ranges):
             seg_path = os.path.join(tmpdir, f"seg_{i:04d}{ext}")
@@ -354,6 +373,7 @@ def cut_segments(
                 )
                 continue
             segment_files.append(seg_path)
+            kept_ranges.append((start, end))
             kept_duration += end - start
 
         if not segment_files:
@@ -399,4 +419,6 @@ def cut_segments(
         import shutil
         final = output_path or input_path
         shutil.move(temp_output, final)
+        if applied is not None:
+            applied[:] = _removed_ranges(kept_ranges, total_duration)
         return final

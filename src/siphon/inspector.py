@@ -5,7 +5,7 @@ Everything here is a pure function of the data Siphon saves for an episode:
 * the ad-detection audit (``episodes.llm_segments_json``): every segment Gemini returned
   (``segments``), the ones that were cut (``high_confidence``), the near misses
   (``marginal``) and, for episodes cut by newer versions, the ranges actually removed after
-  merging and snapping (``applied_cuts``) plus the before/after durations;
+  merging (``applied_cuts``) plus the before/after durations;
 * the Whisper transcript JSON.
 
 All times are seconds on the *original* audio's timeline unless a name says ``clean``.

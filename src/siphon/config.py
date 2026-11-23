@@ -95,9 +95,8 @@ class YouTubeConfig(BaseModel):
     api_key: str
     quota_cooldown_hours: int = 4
     country: str = "US"
-    # yt-dlp player clients for cookie-authenticated downloads.  None uses
-    # Siphon's built-in default (siphon.downloader.DEFAULT_PLAYER_CLIENTS);
-    # ["default"] hands the choice back to yt-dlp.
+    # yt-dlp player clients for cookie-authenticated downloads.  None lets
+    # yt-dlp choose (recommended -- pins go stale as YouTube changes clients).
     player_clients: list[str] | None = None
 
 

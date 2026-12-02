@@ -201,3 +201,24 @@ class TestMediaContainment:
         os.symlink(str(secret), os.path.join(media_dir, "leak.mp3"))
         resp = await client.get("/media/test-feed/leak.mp3", headers=auth_headers)
         assert resp.status_code == 400
+
+
+class TestOpmlExport:
+    async def test_export_lists_every_feed(self, client, config):
+        import xml.etree.ElementTree as ET
+        config.feeds.append(FeedConfig(name="pod", url="https://x.example/rss", display_name="My Pod"))
+        resp = await client.get("/ui/export.opml")
+        assert resp.status_code == 200
+        assert "attachment" in resp.headers["content-disposition"]
+        outlines = ET.fromstring(resp.content).findall("./body/outline")
+        assert [(o.get("text"), o.get("xmlUrl")) for o in outlines] == [
+            ("test-feed", "https://testuser:testpass@test.example.com/feed/test-feed"),
+            ("My Pod", "https://testuser:testpass@test.example.com/feed/pod"),
+        ]
+
+    async def test_export_without_auth_has_plain_urls(self, client, config):
+        import xml.etree.ElementTree as ET
+        config.auth = None
+        resp = await client.get("/ui/export.opml")
+        outline = ET.fromstring(resp.content).find("./body/outline")
+        assert outline.get("xmlUrl") == "https://test.example.com/feed/test-feed"

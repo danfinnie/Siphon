@@ -1292,6 +1292,33 @@ def _do_catchup(request, config, db, feed_name):
 
 
 # ------------------------------------------------------------------ #
+# OPML Export
+# ------------------------------------------------------------------ #
+
+@router.get("/export.opml")
+async def export_opml(request: Request):
+    """Download every feed's Siphon RSS URL as an OPML file."""
+    from fastapi.responses import Response
+
+    config = request.app.state.config
+    base = _rss_base_url(config)
+    opml = ET.Element("opml", version="2.0")
+    head = ET.SubElement(opml, "head")
+    ET.SubElement(head, "title").text = "Siphon feeds"
+    body = ET.SubElement(opml, "body")
+    for fc in config.feeds:
+        title = fc.display_name or fc.name
+        ET.SubElement(body, "outline", type="rss", text=title, title=title,
+                      xmlUrl=f"{base}/feed/{fc.name}")
+    xml = ET.tostring(opml, encoding="utf-8", xml_declaration=True)
+    return Response(
+        content=xml,
+        media_type="text/x-opml",
+        headers={"Content-Disposition": 'attachment; filename="siphon.opml"'},
+    )
+
+
+# ------------------------------------------------------------------ #
 # OPML Import
 # ------------------------------------------------------------------ #
 

@@ -20,6 +20,24 @@ def _make_feed(**overrides) -> tuple:
 
 
 class TestRunLLMTrim:
+    @pytest.mark.parametrize("gap", [2.0, 0.0, 4.5])
+    @patch("siphon.llm_trim.cut_segments")
+    @patch("siphon.llm_trim.detect_ads")
+    @patch("siphon.llm_trim.transcribe")
+    def test_passes_merge_gap_to_cutter(self, mock_transcribe, mock_detect, mock_cut, gap):
+        feed, _ = _make_feed()
+        llm = LLMConfig(merge_gap_seconds=gap)
+        mock_transcribe.return_value = {"text": "ad read", "segments": [], "duration": 300.0}
+        segs = [
+            {"start": 10.0, "end": 45.0, "type": "ad", "label": "a", "confidence": 0.95},
+            {"start": 46.0, "end": 80.0, "type": "ad", "label": "b", "confidence": 0.95},
+        ]
+        mock_detect.return_value = {"segments": segs}
+
+        run_llm_trim("/audio.mp3", feed, llm)
+
+        mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap)
+
     @patch("siphon.llm_trim.cut_segments")
     @patch("siphon.llm_trim.detect_ads")
     @patch("siphon.llm_trim.transcribe")

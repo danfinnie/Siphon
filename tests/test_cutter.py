@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import subprocess
 from unittest.mock import patch, MagicMock
 
@@ -124,50 +125,82 @@ class TestCutSegmentsMocked:
         mock_validate.assert_called_once()
 
 
+def _segs(*pairs):
+    return [{"start": float(a), "end": float(b)} for a, b in pairs]
+
+
 class TestMergeSegments:
-    def test_merges_overlaps_without_gap(self):
-        segs = [{"start": 10.0, "end": 20.0}, {"start": 15.0, "end": 25.0}]
-        assert merge_segments(segs) == [{"start": 10.0, "end": 25.0}]
+    @pytest.mark.parametrize(
+        "segments, max_gap, expected",
+        [
+            pytest.param([(10, 20), (15, 25)], 0.0, [(10, 25)], id="overlap-merged-even-with-no-gap"),
+            pytest.param([(10, 20), (20, 30)], 0.0, [(10, 30)], id="touching-merged-with-no-gap"),
+            pytest.param([(10, 20), (21, 30)], 0.0, [(10, 20), (21, 30)], id="small-gap-kept-when-disabled"),
+            pytest.param([(10, 20), (21.5, 30)], 2.0, [(10, 30)], id="gap-under-threshold"),
+            pytest.param([(10, 20), (22, 30)], 2.0, [(10, 30)], id="gap-exactly-at-threshold"),
+            pytest.param([(10, 20), (22.01, 30)], 2.0, [(10, 20), (22.01, 30)], id="gap-just-over-threshold"),
+            pytest.param([(21.5, 30), (10, 20)], 2.0, [(10, 30)], id="unsorted-input"),
+            pytest.param(
+                [(10, 20), (21, 30), (31.5, 40), (60, 70)], 2.0, [(10, 40), (60, 70)],
+                id="chain-of-close-cuts",
+            ),
+            pytest.param([(10, 50), (20, 30)], 2.0, [(10, 50)], id="contained-cut-keeps-outer-end"),
+            pytest.param([(10, 50), (20, 30), (51, 55)], 2.0, [(10, 55)], id="gap-measured-from-outer-end"),
+            pytest.param([(10, 20), (21, 30)], -1.0, [(10, 20), (21, 30)], id="negative-gap-treated-as-zero"),
+            pytest.param([(10, 20), (21, 30)], None, [(10, 20), (21, 30)], id="none-gap-treated-as-zero"),
+            pytest.param([], 2.0, [], id="empty"),
+        ],
+    )
+    def test_merging_between_cuts(self, segments, max_gap, expected):
+        assert merge_segments(_segs(*segments), max_gap=max_gap) == _segs(*expected)
 
-    def test_small_gap_kept_by_default(self):
-        segs = [{"start": 10.0, "end": 20.0}, {"start": 21.0, "end": 30.0}]
-        assert len(merge_segments(segs)) == 2
+    @pytest.mark.parametrize(
+        "segments, max_gap, expected",
+        [
+            pytest.param([(1.5, 30)], 2.0, [(0, 30)], id="lead-in-under-threshold-dropped"),
+            pytest.param([(2, 30)], 2.0, [(0, 30)], id="lead-in-at-threshold-dropped"),
+            pytest.param([(2.5, 30)], 2.0, [(2.5, 30)], id="lead-in-over-threshold-kept"),
+            pytest.param([(500, 598.5)], 2.0, [(500, 600)], id="tail-under-threshold-dropped"),
+            pytest.param([(500, 598)], 2.0, [(500, 600)], id="tail-at-threshold-dropped"),
+            pytest.param([(500, 597)], 2.0, [(500, 597)], id="tail-over-threshold-kept"),
+            pytest.param([(0.5, 30), (500, 599.5)], 0.0, [(0.5, 30), (500, 599.5)], id="edges-kept-when-disabled"),
+            pytest.param([(1, 299), (300.5, 599)], 2.0, [(0, 600)], id="everything-collapses-to-one-cut"),
+            pytest.param([(500, 610)], 2.0, [(500, 610)], id="cut-past-end-not-shortened"),
+        ],
+    )
+    def test_extends_cuts_to_file_edges(self, segments, max_gap, expected):
+        result = merge_segments(_segs(*segments), max_gap=max_gap, total_duration=600.0)
+        assert result == _segs(*expected)
 
-    def test_merges_gap_under_threshold(self):
-        segs = [{"start": 21.5, "end": 30.0}, {"start": 10.0, "end": 20.0}]
-        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 30.0}]
-
-    def test_merges_gap_exactly_at_threshold(self):
-        segs = [{"start": 10.0, "end": 20.0}, {"start": 22.0, "end": 30.0}]
-        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 30.0}]
-
-    def test_keeps_gap_over_threshold(self):
-        segs = [{"start": 10.0, "end": 20.0}, {"start": 22.5, "end": 30.0}]
-        assert merge_segments(segs, max_gap=2.0) == segs
-
-    def test_chains_multiple_close_segments(self):
-        segs = [
-            {"start": 10.0, "end": 20.0},
-            {"start": 21.0, "end": 30.0},
-            {"start": 31.5, "end": 40.0},
-            {"start": 60.0, "end": 70.0},
-        ]
-        assert merge_segments(segs, max_gap=2.0) == [
-            {"start": 10.0, "end": 40.0},
-            {"start": 60.0, "end": 70.0},
-        ]
-
-    def test_contained_segment_does_not_shrink_end(self):
-        segs = [{"start": 10.0, "end": 50.0}, {"start": 20.0, "end": 30.0}]
-        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 50.0}]
+    def test_tail_untouched_without_total_duration(self):
+        assert merge_segments(_segs((500, 599.9)), max_gap=2.0) == _segs((500, 599.9))
 
     def test_does_not_mutate_input(self):
-        segs = [{"start": 10.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
-        merge_segments(segs, max_gap=2.0)
-        assert segs[0] == {"start": 10.0, "end": 20.0, "label": "a"}
+        segs = [{"start": 1.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
+        merge_segments(segs, max_gap=2.0, total_duration=31.0)
+        assert segs == [{"start": 1.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
 
-    def test_empty(self):
-        assert merge_segments([], max_gap=2.0) == []
+    @pytest.mark.parametrize("seed", range(25))
+    def test_invariants_on_random_input(self, seed):
+        """Output is sorted, gaps exceed max_gap, and every input second stays cut."""
+        rng = random.Random(seed)
+        total, max_gap = 600.0, rng.choice([0.0, 0.5, 2.0, 5.0])
+        segs = []
+        for _ in range(rng.randint(1, 12)):
+            a = round(rng.uniform(0, total - 1), 2)
+            segs.append({"start": a, "end": round(min(total, a + rng.uniform(0.1, 60)), 2)})
+
+        merged = merge_segments(segs, max_gap=max_gap, total_duration=total)
+
+        for prev, nxt in zip(merged, merged[1:]):
+            assert nxt["start"] - prev["end"] > max_gap
+        for seg in merged:
+            assert seg["start"] < seg["end"]
+        if max_gap:
+            assert merged[0]["start"] == 0.0 or merged[0]["start"] > max_gap
+            assert merged[-1]["end"] == total or total - merged[-1]["end"] > max_gap
+        for seg in segs:
+            assert any(m["start"] <= seg["start"] and seg["end"] <= m["end"] for m in merged)
 
     @patch("shutil.move")
     @patch("siphon.cutter.validate_file")
@@ -187,6 +220,28 @@ class TestMergeSegments:
 
         # One merged cut leaves two keep-ranges (0-10, 60-600): 2 extractions + 1 concat
         assert mock_run.call_count == 3
+
+    @patch("shutil.move")
+    @patch("siphon.cutter.validate_file")
+    @patch("siphon.cutter.get_duration")
+    @patch("siphon.cutter.subprocess.run")
+    def test_cut_segments_extends_to_edges(self, mock_run, mock_duration, mock_validate, mock_move):
+        mock_duration.return_value = 600.0
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        mock_validate.return_value = True
+
+        cut_segments(
+            "/tmp/test.mp3",
+            [{"start": 1.0, "end": 40.0}, {"start": 500.0, "end": 599.0}],
+            output_path="/tmp/output.mp3",
+            merge_gap=2.0,
+        )
+
+        # Edge scraps dropped: one keep-range (40-500) = 1 extraction + 1 concat
+        assert mock_run.call_count == 2
+        extract_cmd = mock_run.call_args_list[0][0][0]
+        assert extract_cmd[extract_cmd.index("-ss") + 1] == "40.0"
+        assert extract_cmd[extract_cmd.index("-to") + 1] == "500.0"
 
 
 # ------------------------------------------------------------------ #
@@ -250,3 +305,47 @@ class TestCutterIntegration:
         # Original file should now be shorter
         new_duration = get_duration(test_file)
         assert 6.0 <= new_duration <= 8.0
+
+    def test_merge_gap_removes_sliver_between_ads(self, tmp_path):
+        test_file = str(tmp_path / "test.wav")
+        self._create_test_audio(test_file, 20.0)
+        ads = [{"start": 5.0, "end": 8.0}, {"start": 9.0, "end": 12.0}]
+
+        unmerged = str(tmp_path / "unmerged.wav")
+        cut_segments(test_file, ads, output_path=unmerged)
+        merged = str(tmp_path / "merged.wav")
+        cut_segments(test_file, ads, output_path=merged, merge_gap=2.0)
+
+        # Without merging the 1s gap survives (20 - 6 = 14s); with it, 5-12 goes (13s)
+        assert get_duration(unmerged) == pytest.approx(14.0, abs=0.1)
+        assert get_duration(merged) == pytest.approx(13.0, abs=0.1)
+
+    def test_merge_gap_keeps_content_over_threshold(self, tmp_path):
+        test_file = str(tmp_path / "test.wav")
+        output_file = str(tmp_path / "output.wav")
+        self._create_test_audio(test_file, 20.0)
+
+        cut_segments(
+            test_file,
+            [{"start": 5.0, "end": 8.0}, {"start": 11.0, "end": 14.0}],
+            output_path=output_file,
+            merge_gap=2.0,
+        )
+
+        # The 3s gap is real content and must be kept: 20 - 6 = 14s
+        assert get_duration(output_file) == pytest.approx(14.0, abs=0.1)
+
+    def test_merge_gap_drops_scraps_at_file_edges(self, tmp_path):
+        test_file = str(tmp_path / "test.wav")
+        output_file = str(tmp_path / "output.wav")
+        self._create_test_audio(test_file, 20.0)
+
+        cut_segments(
+            test_file,
+            [{"start": 1.0, "end": 5.0}, {"start": 15.0, "end": 18.5}],
+            output_path=output_file,
+            merge_gap=2.0,
+        )
+
+        # Only 5-15 survives; the 1s lead-in and 1.5s tail are cut too
+        assert get_duration(output_file) == pytest.approx(10.0, abs=0.1)

@@ -90,6 +90,11 @@ class TestLoadConfig:
         assert cfg.llm.confidence_threshold == 0.75
         assert cfg.llm.min_segment_duration == 7
         assert cfg.llm.max_segment_duration == 300
+        assert cfg.llm.merge_gap_seconds == 2.0
+
+    def test_merge_gap_override(self):
+        assert LLMConfig(merge_gap_seconds=0).merge_gap_seconds == 0.0
+        assert LLMConfig(merge_gap_seconds=3.5).merge_gap_seconds == 3.5
 
     def test_feeds_count(self):
         cfg = load_config(str(SAMPLE_CONFIG))

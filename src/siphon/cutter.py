@@ -164,13 +164,23 @@ def normalize_timestamps(file_path: str) -> bool:
         return True
 
 
-def merge_segments(segments: list[dict], max_gap: float = 0.0) -> list[dict]:
+def merge_segments(
+    segments: list[dict],
+    max_gap: float = 0.0,
+    total_duration: float | None = None,
+) -> list[dict]:
     """Sort cut segments and merge any that overlap or sit close together.
 
     Two segments are merged when the gap between the end of one and the start
     of the next is at most ``max_gap`` seconds. This keeps a sliver of audio
-    from being left between back-to-back ads. Returns new
-    ``{"start", "end"}`` dicts; the input list is not modified.
+    from being left between back-to-back ads.
+
+    The same rule applies at the file edges: a first cut starting within
+    ``max_gap`` seconds of 0 is extended back to 0, and when
+    ``total_duration`` is given, a last cut ending within ``max_gap`` seconds
+    of it is extended to the end.
+
+    Returns new ``{"start", "end"}`` dicts; the input list is not modified.
     """
     max_gap = max(0.0, max_gap or 0.0)
     merged: list[dict] = []
@@ -179,6 +189,11 @@ def merge_segments(segments: list[dict], max_gap: float = 0.0) -> list[dict]:
             merged[-1]["end"] = max(merged[-1]["end"], seg["end"])
         else:
             merged.append({"start": seg["start"], "end": seg["end"]})
+    if merged and max_gap > 0:
+        if merged[0]["start"] <= max_gap:
+            merged[0]["start"] = 0.0
+        if total_duration is not None and total_duration - merged[-1]["end"] <= max_gap:
+            merged[-1]["end"] = max(merged[-1]["end"], total_duration)
     return merged
 
 
@@ -197,7 +212,8 @@ def cut_segments(
     If validation fails, the original file is preserved.
 
     Segments separated by ``merge_gap`` seconds or less are merged into a
-    single cut (see ``merge_segments``).
+    single cut, and cuts within ``merge_gap`` of the start or end of the file
+    are extended to it (see ``merge_segments``).
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -210,7 +226,7 @@ def cut_segments(
     total_duration = get_duration(input_path)
 
     # Sort segments by start time and merge overlaps / near-adjacent cuts
-    merged = merge_segments(segments, max_gap=merge_gap)
+    merged = merge_segments(segments, max_gap=merge_gap, total_duration=total_duration)
 
     # Invert to get keep ranges
     keep_ranges = []

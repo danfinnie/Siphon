@@ -37,7 +37,7 @@ from siphon.activity import (
 from siphon.ad_detect import LLMAuthError, LLMTransientError
 from siphon.config import SiphonConfig, resolve_feed
 from siphon.db import Database
-from siphon.episode_files import original_path, remove_extras, staging_path
+from siphon.episode_files import original_path, remove_extras, restore_original, staging_path
 from siphon.episode_files import transcript_path as _episode_transcript_path
 from siphon.downloader import (
     download_video,
@@ -129,15 +129,19 @@ def _cut_keeping_original(
     """
     from siphon.cutter import cut_segments, get_duration
 
+    if keep_original:
+        original = original_path(file_path)
+        if os.path.exists(original):
+            # A kept original means this episode may already have been cut (a crash or an
+            # error after the cut, then a retry).  The cuts are times on the original's
+            # timeline, so cut from the original, never from an already-cut file.
+            restore_original(file_path)
+        else:
+            shutil.copy2(file_path, original)
     try:
         before = get_duration(file_path)
     except Exception:
         before = None
-    if keep_original:
-        original = original_path(file_path)
-        # never overwrite the true original with an already-cut file (e.g. on a retry)
-        if not os.path.exists(original):
-            shutil.copy2(file_path, original)
     cut_segments(
         file_path, segments, merge_gap=merge_gap, applied=applied,
         chime=chime, chime_volume=chime_volume, report=report,
@@ -729,7 +733,11 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
             logger.error("Downloaded file failed validation: %s/%s", feed_name, video_id)
             log_activity(f"Download corrupt: {episode.get('title', video_id)[:50]}", feed=feed_name, level="error")
             _delete_file(path)
-            db.update_episode_status(video_id, feed_name, "failed", error="Downloaded file corrupt (ffprobe validation failed)")
+            db.update_episode_status(
+                video_id, feed_name, "failed",
+                error="Downloaded file corrupt (ffprobe validation failed)",
+                retry_count=episode["retry_count"] + 1,
+            )
             return
 
         # For video feeds, verify the file has a real video stream (not just an embedded thumbnail).
@@ -798,6 +806,7 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
         db.update_episode_status(
             video_id, feed_name, "failed",
             error="File not found after download",
+            retry_count=episode["retry_count"] + 1,
         )
 
 
@@ -825,6 +834,7 @@ async def _download_podcast_episode(episode, resolved, config, db) -> None:
         db.update_episode_status(
             video_id, feed_name, "failed",
             error=f"Audio URL not found for GUID {video_id}",
+            retry_count=episode["retry_count"] + 1,
         )
         return
 
@@ -843,7 +853,11 @@ async def _download_podcast_episode(episode, resolved, config, db) -> None:
         logger.error("Downloaded podcast file failed validation: %s/%s", feed_name, video_id)
         log_activity(f"Download corrupt: {episode.get('title', video_id)[:50]}", feed=feed_name, level="error")
         _delete_file(output_path)
-        db.update_episode_status(video_id, feed_name, "failed", error="Downloaded file corrupt (ffprobe validation failed)")
+        db.update_episode_status(
+            video_id, feed_name, "failed",
+            error="Downloaded file corrupt (ffprobe validation failed)",
+            retry_count=episode["retry_count"] + 1,
+        )
         return
 
     # Get actual duration via ffprobe

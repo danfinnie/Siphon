@@ -251,7 +251,9 @@ class TestChimeInsertionMocked:
         def fake_run(cmd, *args, **kw):
             commands.append(cmd)
             if "-ss" in cmd:
-                ranges[os.path.basename(cmd[-1])] = float(cmd[cmd.index("-to") + 1]) - float(cmd[cmd.index("-ss") + 1])
+                # the last piece has no -to: it runs to the end of the file
+                end = float(cmd[cmd.index("-to") + 1]) if "-to" in cmd else total
+                ranges[os.path.basename(cmd[-1])] = end - float(cmd[cmd.index("-ss") + 1])
             if "-f" in cmd and cmd[cmd.index("-f") + 1] == "concat":
                 with open(cmd[cmd.index("-i") + 1], encoding="utf-8") as f:
                     lists.append([os.path.basename(line.split("'")[1]) for line in f.read().splitlines()])
@@ -727,3 +729,35 @@ class TestChimeWithRealFfmpeg:
         assert make_chime(quiet, info, volume=-3) is not None
         assert make_chime(loud, info, volume=50) is not None      # no error; 50 is treated as 0.9
         assert _tone_power(loud, 0.4, 0.5, 880) > _tone_power(quiet, 0.4, 0.5, 880)
+
+
+@needs_ffmpeg
+class TestMp3WithMisleadingLength:
+    """A podcast stitched from pieces at different bitrates (a dynamically inserted ad in front
+    of the show) has no header that gives its true length; ffprobe guesses from the first frames."""
+
+    @staticmethod
+    def _stitched(tmp_path) -> str:
+        preroll, body, out = (str(tmp_path / n) for n in ("preroll.mp3", "body.mp3", "ep.mp3"))
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:r=44100:d=15",
+            "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", preroll,
+        ], check=True)
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=500:r=44100:d=200",
+            "-ac", "2", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", body,
+        ], check=True)
+        with open(out, "wb") as f:
+            for part in (preroll, body):
+                with open(part, "rb") as p:
+                    f.write(p.read())
+        return out
+
+    def test_get_duration_measures_the_whole_file(self, tmp_path):
+        assert get_duration(self._stitched(tmp_path)) == pytest.approx(215, abs=0.5)
+
+    def test_cut_keeps_everything_after_the_estimated_end(self, tmp_path):
+        path = self._stitched(tmp_path)
+        cut_segments(path, [{"start": 20, "end": 50}])
+        # ffprobe alone put the end near 80 s; the cut used to stop there
+        assert get_duration(path) == pytest.approx(185, abs=0.5)

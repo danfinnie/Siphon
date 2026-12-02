@@ -18,7 +18,13 @@ async def get_media(feed_name: str, filename: str, request: Request):
     if ".." in safe_feed.parts or ".." in safe_file.parts:
         return Response(status_code=400, content="Invalid path")
 
+    # On Windows an absolute name ("C:\\...", sent as %5C) makes os.path.join drop
+    # download_dir entirely, so check where the path really points.
     file_path = os.path.join(download_dir, feed_name, filename)
+    root = os.path.normcase(os.path.realpath(download_dir))
+    real = os.path.normcase(os.path.realpath(file_path))
+    if os.path.dirname(os.path.dirname(real)) != root:
+        return Response(status_code=400, content="Invalid path")
 
     if not os.path.isfile(file_path):
         return Response(status_code=404, content="File not found")

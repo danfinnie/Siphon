@@ -29,8 +29,38 @@ def extract_audio(video_path: str, output_path: str) -> None:
         raise RuntimeError(f"ffmpeg audio extraction failed: {result.stderr[:300]}")
 
 
+# Containers whose header holds no reliable length.  For these ffprobe's
+# format=duration is a guess from the bitrate of the first frames (or from a
+# Xing header that only describes the first stitched-in piece), so a podcast
+# with a 192 kbps pre-roll ad in front of a 64 kbps show was reported as 82 s
+# long when it ran 215 s.  The length is measured by reading the packets.
+_ESTIMATED_DURATION_FORMATS = {"mp3", "aac"}
+
+
+def _scanned_duration(file_path: str) -> float | None:
+    """Length of the first audio stream, from reading every packet (stream copy, no decoding)."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats", "-v", "error",
+        "-i", file_path, "-map", "0:a:0", "-c", "copy", "-f", "null",
+        "-progress", "pipe:1", "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0 or not isinstance(result.stdout, str):
+        return None
+    found = re.findall(r"^out_time_us=(\d+)\s*$", result.stdout, re.MULTILINE)
+    seconds = int(found[-1]) / 1_000_000 if found else 0.0
+    return seconds if seconds > 0 else None
+
+
 def get_duration(file_path: str) -> float:
-    """Get the duration of a media file in seconds."""
+    """Get the duration of a media file in seconds.
+
+    MP3 and ADTS AAC files are measured by reading their packets, because
+    ffprobe only estimates their length (see ``_ESTIMATED_DURATION_FORMATS``).
+    """
     cmd = [
         "ffprobe",
         "-v", "error",
@@ -41,7 +71,14 @@ def get_duration(file_path: str) -> float:
     result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr[:300]}")
-    return float(result.stdout.strip())
+    duration = float(result.stdout.strip())
+    if _container_format(file_path) in _ESTIMATED_DURATION_FORMATS:
+        scanned = _scanned_duration(file_path)
+        if scanned is not None:
+            if abs(scanned - duration) > 1.0:
+                logger.info("%s is %.1fs long, not the %.1fs its header suggests", file_path, scanned, duration)
+            return scanned
+    return duration
 
 
 def validate_file(file_path: str) -> bool:
@@ -446,11 +483,14 @@ def cut_segments(
         kept_duration = 0.0
         for i, (start, end) in enumerate(keep_ranges):
             seg_path = os.path.join(tmpdir, f"seg_{i:04d}{ext}")
+            # The last piece runs to the end of the file rather than to total_duration,
+            # so nothing past the measured length can be lost.
+            is_tail = i == len(keep_ranges) - 1 and end >= total_duration
             cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 *_PROBE_ARGS, "-i", input_path,
                 "-ss", str(start),
-                "-to", str(end),
+                *([] if is_tail else ["-to", str(end)]),
                 *maps,
                 # Chapter markers describe the uncut timeline; they would also
                 # be written into each piece as an extra text track.

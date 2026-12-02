@@ -856,3 +856,21 @@ class TestChimeOnCut:
 
         audit = json.loads(db.get_episode("vid001", "llm-feed")["llm_segments_json"])
         assert "chime_seconds" not in audit
+
+
+class TestCutKeepingOriginalRetry:
+    def test_a_retry_cuts_the_original_not_the_already_cut_file(self, tmp_path):
+        path = str(tmp_path / "ep.mp3")
+        with open(path, "wb") as f:
+            f.write(b"ORIGINAL")
+        seen = []
+
+        def cut(file_path, segments, **kwargs):
+            seen.append(open(file_path, "rb").read())
+            return _fake_cut(file_path, segments, **kwargs)
+
+        with patch("siphon.cutter.cut_segments", side_effect=cut), \
+             patch("siphon.cutter.get_duration", return_value=10.0):
+            _cut_keeping_original(path, [{"start": 1, "end": 2}], True, 2.0, [])
+            _cut_keeping_original(path, [{"start": 1, "end": 2}], True, 2.0, [])
+        assert seen == [b"ORIGINAL", b"ORIGINAL"]

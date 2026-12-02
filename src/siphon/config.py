@@ -120,7 +120,7 @@ class LLMConfig(BaseModel):
     whisper_workers: int = 1
     whisper_word_timestamps: bool = True
     word_timestamps_max_minutes: int = 45
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash"
     # Falls back to the GEMINI_API_KEY / GOOGLE_API_KEY environment variable.
     gemini_api_key: Optional[str] = None
     # Gemini 3+ thinking depth ("low" | "high"); None uses the model default.

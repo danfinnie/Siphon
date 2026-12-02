@@ -57,7 +57,7 @@ llm:
   whisper_model: "base"           # tiny | base | small | medium | large
   whisper_device: "cpu"           # cpu | cuda
   whisper_word_timestamps: true   # word-level timestamps for precise ad cuts
-  gemini_model: "gemini-2.5-flash"
+  gemini_model: "gemini-3.5-flash"
   gemini_api_key: "YOUR_GEMINI_API_KEY"   # or leave unset and use the GEMINI_API_KEY env var
   # gemini_thinking_level: "low"  # Gemini 3+ only: low | high (unset = model default)
   confidence_threshold: 0.75

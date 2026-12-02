@@ -86,7 +86,7 @@ class TestLoadConfig:
         cfg = load_config(str(SAMPLE_CONFIG))
         assert cfg.llm.whisper_model == "base"
         assert cfg.llm.whisper_device == "cpu"
-        assert cfg.llm.gemini_model == "gemini-2.5-flash"
+        assert cfg.llm.gemini_model == "gemini-3.5-flash"
         assert cfg.llm.gemini_api_key is None
         assert cfg.llm.gemini_thinking_level is None
         assert cfg.llm.confidence_threshold == 0.75
@@ -478,4 +478,4 @@ class TestLegacyClaudeKeys:
 
     def test_legacy_model_keys_ignored(self):
         cfg = LLMConfig(claude_model="claude-sonnet-4-6", claude_effort="medium")
-        assert cfg.gemini_model == "gemini-2.5-flash"
+        assert cfg.gemini_model == "gemini-3.5-flash"

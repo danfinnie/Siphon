@@ -32,6 +32,21 @@
   .insp-reprocess { display:flex; gap:24px; flex-wrap:wrap; }
   .insp-reprocess form { flex:1; min-width:260px; margin:0; }
   .insp-reprocess button[disabled] { opacity:0.4; cursor:not-allowed; }
+  @media (max-width: 700px) {
+    .insp-tiles { grid-template-columns:1fr 1fr; gap:8px; }
+    .insp-player { flex-direction:column; align-items:stretch; gap:4px; }
+    .insp-player .lbl { width:auto; }
+    .insp-player audio, .insp-player video { flex:none; width:100%; max-height:none; }
+    .insp-reprocess { gap:16px; }
+    .insp-reprocess form { min-width:0; flex:1 1 100%; }
+    .insp-reprocess .btn { width:100%; justify-content:center; }
+    .insp-hear { gap:6px; flex-wrap:wrap; }
+    .seg { grid-template-columns:44px 1fr; gap:6px; padding:6px 6px; }
+    .seg .c { opacity:0.8; padding:4px 6px; margin-left:2px; }
+    .seg .t { padding:2px 0; }
+    #transcript { max-height:65vh; }
+    .insp-transcript-tools { flex-wrap:wrap; }
+  }
   .insp-legend { display:flex; gap:14px; flex-wrap:wrap; font-size:0.85em; color:var(--text-secondary); margin-bottom:10px; }
 </style>
 
@@ -133,19 +148,19 @@
   <div class="card">
     <h2>What was cut ({{ cuts | length }})</h2>
     {% if cuts %}
-    <table>
+    <table class="stack-table">
       <thead>
         <tr><th>#</th><th>In the original</th><th style="text-align:right;">Length</th><th>What</th><th style="text-align:right;">Confidence</th><th>Hear it</th></tr>
       </thead>
       <tbody>
         {% for cut in cuts %}
         <tr>
-          <td>{{ cut.index }}</td>
-          <td style="white-space:nowrap; font-family:monospace;">{{ cut.start | clock }} &ndash; {{ cut.end | clock }}</td>
-          <td style="text-align:right; white-space:nowrap;">{{ '%.0f' | format(cut.duration) }}s</td>
-          <td>{{ cut.label }}{% if cut.parts > 1 %} <span class="insp-muted">({{ cut.parts }} ads in a row, cut as one)</span>{% endif %}</td>
-          <td style="text-align:right;">{% if cut.confidence is not none %}{{ '%.2f' | format(cut.confidence) }}{% else %}-{% endif %}</td>
-          <td style="white-space:nowrap;">
+          <td data-label="Cut">{{ cut.index }}</td>
+          <td data-label="In original" style="white-space:nowrap; font-family:monospace;">{{ cut.start | clock }} &ndash; {{ cut.end | clock }}</td>
+          <td data-label="Length" style="text-align:right; white-space:nowrap;">{{ '%.0f' | format(cut.duration) }}s</td>
+          <td data-label="What">{{ cut.label }}{% if cut.parts > 1 %} <span class="insp-muted">({{ cut.parts }} ads in a row, cut as one)</span>{% endif %}</td>
+          <td data-label="Confidence" style="text-align:right;">{% if cut.confidence is not none %}{{ '%.2f' | format(cut.confidence) }}{% else %}-{% endif %}</td>
+          <td class="insp-hear" style="white-space:nowrap;">
             {% if original_url %}<button type="button" class="btn btn-small" data-act="orig" data-t="{{ [cut.start - 4, 0] | max }}" title="Play the original from just before this cut">&#9654; Original</button>{% endif %}
             {% if clean_url %}<button type="button" class="btn btn-small btn-secondary" data-act="clean" data-t="{{ [cut.clean_at - 4, 0] | max }}" title="Play the cleaned audio from just before the splice">&#9654; Splice</button>{% endif %}
           </td>
@@ -164,17 +179,17 @@
   {% if flagged %}
   <div class="card">
     <h2>Flagged but not cut ({{ flagged | length }})</h2>
-    <table>
+    <table class="stack-table">
       <thead><tr><th>In the original</th><th style="text-align:right;">Length</th><th>What</th><th style="text-align:right;">Confidence</th><th>Why not cut</th><th></th></tr></thead>
       <tbody>
         {% for row in flagged %}
         <tr>
-          <td style="white-space:nowrap; font-family:monospace;">{{ row.start | clock }} &ndash; {{ row.end | clock }}</td>
-          <td style="text-align:right;">{{ '%.0f' | format(row.duration) }}s</td>
-          <td>{{ row.label }}</td>
-          <td style="text-align:right;">{% if row.confidence is not none %}{{ '%.2f' | format(row.confidence) }}{% else %}-{% endif %}</td>
-          <td class="insp-muted">{{ row.reason }}</td>
-          <td>{% if original_url %}<button type="button" class="btn btn-small" data-act="orig" data-t="{{ [row.start - 4, 0] | max }}">&#9654; Original</button>{% endif %}</td>
+          <td data-label="In original" style="white-space:nowrap; font-family:monospace;">{{ row.start | clock }} &ndash; {{ row.end | clock }}</td>
+          <td data-label="Length" style="text-align:right;">{{ '%.0f' | format(row.duration) }}s</td>
+          <td data-label="What">{{ row.label }}</td>
+          <td data-label="Confidence" style="text-align:right;">{% if row.confidence is not none %}{{ '%.2f' | format(row.confidence) }}{% else %}-{% endif %}</td>
+          <td data-label="Why not cut" class="insp-muted">{{ row.reason }}</td>
+          <td class="insp-hear">{% if original_url %}<button type="button" class="btn btn-small" data-act="orig" data-t="{{ [row.start - 4, 0] | max }}">&#9654; Original</button>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -186,7 +201,7 @@
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
       <h2 style="margin:0;">Transcript</h2>
       {% if has_transcript %}
-      <div style="display:flex; gap:8px; align-items:center;">
+      <div class="insp-transcript-tools" style="display:flex; gap:8px; align-items:center;">
         <label class="insp-muted" style="display:flex; gap:4px; align-items:center;"><input type="checkbox" id="follow" checked> Follow playback</label>
         <button type="button" class="btn btn-small btn-filter-active" data-filter="all">Everything</button>
         <button type="button" class="btn btn-small btn-secondary" data-filter="flagged">Only cuts and flags</button>

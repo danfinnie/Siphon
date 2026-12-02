@@ -149,7 +149,7 @@
       </div>
     </form>
 
-    <div style="display:flex; gap:8px; margin-top:12px; padding-top:8px; border-top:1px solid var(--border);">
+    <div class="feed-actions-row" style="display:flex; gap:8px; margin-top:12px; padding-top:8px; border-top:1px solid var(--border);">
       <form hx-post="/ui/feed-action" hx-target="#card-{{ feed.name }}" hx-swap="outerHTML" style="display:flex; gap:8px; align-items:center;">
         <input type="hidden" name="feed_name" value="{{ feed.name }}">
         <input type="hidden" name="action" value="rename">

@@ -16,7 +16,7 @@
       <input type="checkbox" name="show" value="all" {% if show_all %}checked{% endif %} onchange="this.form.submit()"> Every episode
     </label>
   </form>
-  <input type="text" id="episode-search" placeholder="Search titles..." style="min-width:200px;"
+  <input type="text" id="episode-search" class="episode-search" placeholder="Search titles..." style="min-width:200px;"
          oninput="(function(q){document.querySelectorAll('#episodes-table tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)<0?'none':'';});})(this.value.toLowerCase())">
   <span style="color:var(--text-secondary); font-size:0.9em;">
     {% if show_all %}Every episode Siphon has seen, newest published first. Open one to process or download it again.
@@ -33,7 +33,7 @@
 
 <div class="card">
   {% if items %}
-  <table id="episodes-table">
+  <table id="episodes-table" class="stack-table stack-compact">
     <thead>
       <tr>
         <th>Episode</th>
@@ -48,13 +48,13 @@
     <tbody>
       {% for item in items %}
       <tr>
-        <td><a href="{{ item.url }}" hx-get="{{ item.url }}" hx-target="#main-content" hx-push-url="true">{{ item.title }}</a></td>
-        <td style="color:var(--text-secondary);">{{ item.feed_name }}</td>
-        <td style="color:var(--text-secondary); white-space:nowrap;">{{ item.when }}</td>
-        {% if show_all %}<td style="white-space:nowrap;">{{ item.status }}</td>{% endif %}
-        <td style="text-align:right;">{{ item.cut_count }}</td>
-        <td style="text-align:right; white-space:nowrap;">{% if item.cut_count %}{{ item.removed | clock }}{% else %}-{% endif %}</td>
-        <td style="white-space:nowrap;">
+        <td class="stack-title"><a href="{{ item.url }}" hx-get="{{ item.url }}" hx-target="#main-content" hx-push-url="true">{{ item.title }}</a></td>
+        <td data-label="Feed" style="color:var(--text-secondary);">{{ item.feed_name }}</td>
+        <td data-label="{% if show_all %}Published{% else %}Processed{% endif %}" style="color:var(--text-secondary); white-space:nowrap;">{{ item.when }}</td>
+        {% if show_all %}<td data-label="Status" style="white-space:nowrap;">{{ item.status }}</td>{% endif %}
+        <td data-label="Cuts" style="text-align:right;">{{ item.cut_count }}</td>
+        <td data-label="Removed" style="text-align:right; white-space:nowrap;">{% if item.cut_count %}{{ item.removed | clock }}{% else %}-{% endif %}</td>
+        <td data-label="Kept" style="white-space:nowrap; flex-wrap:wrap;">
           <span class="badge {% if item.has_transcript %}badge-pod{% endif %}" style="{% if not item.has_transcript %}background:var(--btn-secondary); color:var(--text-muted);{% endif %}">transcript</span>
           <span class="badge {% if item.has_original %}badge-pod{% endif %}" style="{% if not item.has_original %}background:var(--btn-secondary); color:var(--text-muted);{% endif %}">original audio</span>
         </td>

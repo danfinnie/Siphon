@@ -105,14 +105,15 @@
     h2 { font-size: 1.2em; margin-bottom: 12px; color: var(--text-secondary); }
     .nav { position: sticky; top: 0; z-index: 100; background: var(--bg-card);
            border-bottom: 1px solid var(--border);
-           padding: 12px calc((100vw - 1100px) / 2 + 20px);
+           padding: 12px max(20px, calc((100vw - 1100px) / 2 + 20px));
            width: 100vw; margin-left: calc(-50vw + 50%);
-           display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
+           display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
            margin-bottom: 24px; }
     .nav a { padding: 6px 14px; border-radius: 6px; background: var(--nav-link-bg); color: var(--link-color);
              display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
     .nav a:hover, .nav a.active { background: var(--nav-link-hover); text-decoration: none; }
     .nav-spacer { flex: 1; }
+    .nav-links { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
     .card { background: var(--bg-card); border-radius: 8px; padding: 16px; margin-bottom: 12px;
             border: 1px solid transparent; transition: border-color 0.15s; }
     .card:hover { border-color: var(--border); }
@@ -390,26 +391,109 @@
     .stat-system { border-left: 3px solid var(--accent); }
     .stat-lifetime { border-left: 3px solid var(--badge-llm); }
 
+    /* ---------- Tablets and narrow windows: compact nav ---------- */
+    @media (max-width: 1000px) {
+      /* Nav: logo, search, Check Now and theme on one row; page links scroll sideways below */
+      .nav { padding: 8px 20px 0; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+      .nav-logo { height: 24px !important; margin-right: 0 !important; }
+      .nav-spacer { display: none; }
+      .nav-search-wrap { flex: 1; min-width: 0; }
+      .nav-search { width: 100%; padding-top: 8px; padding-bottom: 8px; }
+      .nav > .btn { padding: 8px 12px; }
+      .theme-btn { padding: 9px 10px; }
+      .nav-links { order: 10; flex: 0 0 100%; flex-wrap: nowrap; gap: 6px; overflow-x: auto;
+                   padding: 2px 0 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+      .nav-links::-webkit-scrollbar { display: none; }
+      .nav-links a { flex: none; padding: 8px 12px; white-space: nowrap; }
+    }
+
+    /* ---------- Phones ---------- */
+    @media (max-width: 700px) {
+      body { padding: 0 12px calc(56px + env(safe-area-inset-bottom)); }
+      h1 { font-size: 1.35em; margin-bottom: 12px; overflow-wrap: anywhere; }
+      #main-content { padding-top: 4px !important; }
+      .nav { padding: 8px 12px 0; }
+
+      .wide-only { display: none; }
+
+      /* Touch-sized controls; 16px text stops iOS zooming into a field on focus */
+      input, select, textarea { font-size: 16px; padding: 8px 10px; }
+      input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+      button, .btn { padding: 10px 16px; }
+      .btn-small { padding: 8px 12px; font-size: 0.9em; }
+      .form-row { flex-direction: column; gap: 0; }
+      .form-row .form-group { min-width: 0; }
+      .form-group input:not([type="checkbox"]):not([type="radio"]), .form-group select, .form-group textarea { width: 100%; }
+      .card { padding: 12px; }
+      .episode-search { flex: 1 1 100%; min-width: 0 !important; }
+
+      /* Stat tiles: a grid instead of one squeezed row */
+      .status-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .status-bar:has(> :nth-child(6)) { grid-template-columns: repeat(3, 1fr); }
+      .stat { padding: 10px 8px; }
+      .stat-value { font-size: 1.2em; overflow-wrap: anywhere; }
+      .insight-entry { white-space: normal; }
+
+      /* Feed cards: buttons drop below the title */
+      .feed-card-layout { gap: 12px; }
+      .feed-artwork, .feed-artwork img, .feed-artwork-placeholder { width: 48px; height: 48px; }
+      .feed-artwork { align-self: flex-start; }
+      .feed-artwork-placeholder { font-size: 20px; }
+      .feed-header { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 8px; }
+      .feed-title-area strong { overflow-wrap: anywhere; }
+      .feed-buttons { flex-wrap: wrap; }
+      .feed-meta { white-space: normal; overflow-wrap: anywhere; }
+      .feed-actions-row, .feed-actions-row form { flex-wrap: wrap; }
+      .feed-actions-row input[name="new_name"] { flex: 1; min-width: 0; width: auto !important; }
+
+      /* Tables marked .stack-table turn each row into a small card */
+      .stack-table, .stack-table tbody, .stack-table tr, .stack-table td { display: block; width: 100%; }
+      .stack-table thead { display: none; }
+      .stack-table tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+      .stack-table tr:last-child { border-bottom: none; }
+      .stack-table td { border: none; padding: 3px 0; text-align: left !important; white-space: normal !important;
+                        display: flex; gap: 10px; align-items: baseline; }
+      .stack-table td[data-label]::before { content: attr(data-label); flex: 0 0 96px; color: var(--text-label);
+                        font-size: 0.75em; text-transform: uppercase; }
+      .stack-table td.stack-title { font-weight: 600; padding-bottom: 6px; display: block; overflow-wrap: anywhere; }
+      .stack-table td:empty { display: none; }
+      /* Compact variant: the labelled cells flow side by side under the title */
+      .stack-compact td[data-label] { display: inline-flex; width: auto; margin-right: 14px; gap: 6px; }
+      .stack-compact td[data-label]::before { flex: none; }
+
+      /* Activity footer: just its status line until tapped */
+      .activity-footer { overflow: hidden; }
+      .activity-collapsed { height: calc(34px + env(safe-area-inset-bottom)); }
+      .activity-expanded { height: 70vh; }
+      .activity-header { padding: 8px 12px; gap: 8px; }
+      #activity-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #activity-toggle { flex: none; }
+      .activity-status-bar span { display: block; white-space: normal; margin-right: 0; }
+      .activity-body .log-entry { overflow-wrap: anywhere; }
+    }
+
     {% block extra_css %}{% endblock %}
   </style>
 </head>
 <body>
   <div class="nav">
-    <img src="/ui/img/header-logo.png" alt="Siphon" style="height:28px; margin-right:8px;" onerror="this.style.display='none'">
+    <img class="nav-logo" src="/ui/img/header-logo.png" alt="Siphon" style="height:28px; margin-right:8px;" onerror="this.style.display='none'">
+    <div class="nav-links">
     <a href="/ui/" hx-get="/ui/" hx-target="#main-content" hx-push-url="true" class="{% if active_page == 'stats' %}active{% endif %}" title="Dashboard stats and insights"><i data-lucide="bar-chart-2" style="width:16px;height:16px;"></i> Stats</a>
     <a href="/ui/feeds" hx-get="/ui/feeds" hx-target="#main-content" hx-push-url="true" class="{% if active_page == 'feeds' %}active{% endif %}" title="View and manage feeds"><i data-lucide="rss" style="width:16px;height:16px;"></i> Feeds</a>
     <a href="/ui/episodes" hx-get="/ui/episodes" hx-target="#main-content" hx-push-url="true" class="{% if active_page == 'episodes' %}active{% endif %}" title="Inspect episodes: transcript, what was cut, original vs cleaned audio"><i data-lucide="headphones" style="width:16px;height:16px;"></i> Episodes</a>
     <a href="/ui/add" hx-get="/ui/add" hx-target="#main-content" hx-push-url="true" class="{% if active_page == 'add' %}active{% endif %}" title="Add a new feed"><i data-lucide="plus-circle" style="width:16px;height:16px;"></i> Add Feed</a>
     <a href="/ui/import" hx-get="/ui/import" hx-target="#main-content" hx-push-url="true" class="{% if active_page == 'import' %}active{% endif %}" title="Import or export feeds as OPML"><i data-lucide="upload" style="width:16px;height:16px;"></i> OPML</a>
+    </div>
     <div class="nav-spacer"></div>
-    <div style="position:relative; display:inline-flex; align-items:center;">
+    <div class="nav-search-wrap" style="position:relative; display:inline-flex; align-items:center;">
       <i data-lucide="search" style="width:14px;height:14px; position:absolute; left:8px; color:var(--text-muted); pointer-events:none;"></i>
       <input type="text" id="feed-search" class="nav-search" placeholder="Search feeds..." title="Search feeds by name" style="padding-left:28px;"
              oninput="siphonSearch()" onkeydown="if(event.key==='Escape'){this.value='';siphonSearch();}">
     </div>
     <button class="btn btn-small" title="Check all feeds for new episodes"
             hx-post="/ui/check-now" hx-swap="none">
-      <i data-lucide="refresh-cw" style="width:14px;height:14px;"></i> Check Now
+      <i data-lucide="refresh-cw" style="width:14px;height:14px;"></i> <span class="wide-only">Check Now</span>
     </button>
     <div class="theme-dropdown">
       <button class="theme-btn" onclick="toggleThemeMenu()" title="Change theme">
@@ -593,10 +677,20 @@
           var href = a.getAttribute('hx-get');
           a.classList.toggle('active', path === href || (href === '/ui/' && path === '/ui'));
         });
+        showActiveNavLink();
         /* Re-run count-up animations */
         if (typeof runCountUp === 'function') runCountUp();
       }
     });
+
+    /* On a phone the page links scroll sideways: keep the current one in view */
+    function showActiveNavLink() {
+      var strip = document.querySelector('.nav-links');
+      var a = strip && strip.querySelector('a.active');
+      if (!a || strip.scrollWidth <= strip.clientWidth) return;
+      strip.scrollLeft = a.offsetLeft - strip.offsetLeft - (strip.clientWidth - a.offsetWidth) / 2;
+    }
+    showActiveNavLink();
 
     /* Count-up animation for stat values */
     function runCountUp() {

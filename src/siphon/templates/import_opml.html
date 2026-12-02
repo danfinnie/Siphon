@@ -1,6 +1,12 @@
 {% if not is_htmx %}{% extends "base.html" %}{% endif %}
 {% block title_suffix %} - Import OPML{% endblock %}
 {% block content %}
+<style>
+  @media (max-width: 700px) {
+    .opml-review td { align-items: center !important; max-width: none !important; }
+    .opml-review td input:not([type="checkbox"]), .opml-review td select { flex: 1; min-width: 0; width: auto !important; }
+  }
+</style>
 <h1>Import OPML</h1>
 
 {% if not feeds_to_review %}
@@ -24,7 +30,7 @@
     Found <strong>{{ feeds_to_review | length }}</strong> feeds. Review settings and uncheck any you don't want to import.
   </p>
   <form method="post" action="/ui/import/confirm">
-    <table>
+    <table class="stack-table opml-review">
       <thead>
         <tr>
           <th style="width:30px;"></th>
@@ -38,23 +44,23 @@
       <tbody>
         {% for feed in feeds_to_review %}
         <tr>
-          <td><input type="checkbox" name="import_{{ loop.index0 }}" value="1" checked></td>
-          <td>
+          <td data-label="Import"><input type="checkbox" name="import_{{ loop.index0 }}" value="1" checked></td>
+          <td data-label="Name">
             <input type="text" name="name_{{ loop.index0 }}" value="{{ feed.name }}" style="width:150px;">
             <input type="hidden" name="url_{{ loop.index0 }}" value="{{ feed.url }}">
           </td>
-          <td style="font-size:0.8em; color:#888; max-width:250px; overflow:hidden; text-overflow:ellipsis;">
+          <td data-label="URL" style="font-size:0.8em; color:#888; max-width:250px; overflow-wrap:anywhere; overflow:hidden; text-overflow:ellipsis;">
             {{ feed.url }}
           </td>
-          <td><input type="date" name="date_cutoff_{{ loop.index0 }}" style="width:140px;"></td>
-          <td>
+          <td data-label="Date cutoff"><input type="date" name="date_cutoff_{{ loop.index0 }}" style="width:140px;"></td>
+          <td data-label="LLM trim">
             <select name="llm_trim_{{ loop.index0 }}">
               <option value="">Default</option>
               <option value="true">On</option>
               <option value="false">Off</option>
             </select>
           </td>
-          <td><input type="text" name="title_exclude_{{ loop.index0 }}" placeholder="comma,separated" style="width:140px;"></td>
+          <td data-label="Title exclude"><input type="text" name="title_exclude_{{ loop.index0 }}" placeholder="comma,separated" style="width:140px;"></td>
         </tr>
         {% endfor %}
       </tbody>

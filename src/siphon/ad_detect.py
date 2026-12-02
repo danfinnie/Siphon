@@ -122,9 +122,14 @@ def build_transcript_for_llm(
 ) -> str:
     """Build a dual-format transcript for the LLM with segments and word timestamps.
 
+    Segment times are plain seconds, the same unit the model must answer in.
+    An earlier ``[M:SS-M:SS]`` format made models answer ``14:29`` as 1429 or
+    14.29 on long episodes (where word timestamps are dropped), which cut the
+    wrong audio or nothing at all.
+
     When word timestamps are available, produces:
-        SEGMENTS (for understanding content):
-        [0:00-0:45] Welcome to the show...
+        SEGMENTS (for understanding content; times in seconds):
+        [0.0-45.2] Welcome to the show...
         ...
 
         WORD TIMESTAMPS (for precise cut points):
@@ -136,13 +141,11 @@ def build_transcript_for_llm(
     """
     parts = []
 
-    # Format segments as [M:SS-M:SS] text
+    # Format segments as [start-end] text, in seconds
     if segments:
-        parts.append("SEGMENTS (for understanding content):")
+        parts.append("SEGMENTS (for understanding content; times in seconds):")
         for seg in segments:
-            start_m, start_s = divmod(int(seg["start"]), 60)
-            end_m, end_s = divmod(int(seg["end"]), 60)
-            parts.append(f"[{start_m}:{start_s:02d}-{end_m}:{end_s:02d}] {seg['text']}")
+            parts.append(f"[{seg['start']:.1f}-{seg['end']:.1f}] {seg['text']}")
         parts.append("")
 
     # Format word-level timestamps if available

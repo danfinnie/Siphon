@@ -264,3 +264,21 @@ class TestDetectAdsFailureHandling:
             detect_ads("transcript", "prompt", api_key="k")
         assert type(excinfo.value) is LLMError
         assert client.models.generate_content.call_count == 1
+
+
+class TestBuildTranscriptForLlm:
+    def test_segment_times_are_seconds_not_minutes(self):
+        # M:SS ("14:29") made models answer 1429 or 14.29 on long episodes.
+        out = ad_detect.build_transcript_for_llm(
+            "", [{"start": 869.86, "end": 872.1, "text": "Try Rips on Underdog."}], None,
+        )
+        assert "times in seconds" in out
+        assert "[869.9-872.1] Try Rips on Underdog." in out
+        assert "14:29" not in out
+
+    def test_words_appended_after_segments(self):
+        out = ad_detect.build_transcript_for_llm(
+            "", [{"start": 0.0, "end": 1.0, "text": "Hi"}], [{"word": "Hi", "start": 0.0, "end": 0.4}],
+        )
+        assert out.index("SEGMENTS") < out.index("WORD TIMESTAMPS")
+        assert "0.00 Hi" in out

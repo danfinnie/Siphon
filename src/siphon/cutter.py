@@ -164,10 +164,29 @@ def normalize_timestamps(file_path: str) -> bool:
         return True
 
 
+def merge_segments(segments: list[dict], max_gap: float = 0.0) -> list[dict]:
+    """Sort cut segments and merge any that overlap or sit close together.
+
+    Two segments are merged when the gap between the end of one and the start
+    of the next is at most ``max_gap`` seconds. This keeps a sliver of audio
+    from being left between back-to-back ads. Returns new
+    ``{"start", "end"}`` dicts; the input list is not modified.
+    """
+    max_gap = max(0.0, max_gap or 0.0)
+    merged: list[dict] = []
+    for seg in sorted(segments, key=lambda s: s["start"]):
+        if merged and seg["start"] - merged[-1]["end"] <= max_gap:
+            merged[-1]["end"] = max(merged[-1]["end"], seg["end"])
+        else:
+            merged.append({"start": seg["start"], "end": seg["end"]})
+    return merged
+
+
 def cut_segments(
     input_path: str,
     segments: list[dict],
     output_path: str | None = None,
+    merge_gap: float = 0.0,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -176,6 +195,9 @@ def cut_segments(
 
     Writes to a temp file first and validates before replacing the original.
     If validation fails, the original file is preserved.
+
+    Segments separated by ``merge_gap`` seconds or less are merged into a
+    single cut (see ``merge_segments``).
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -187,14 +209,8 @@ def cut_segments(
     # Get total duration
     total_duration = get_duration(input_path)
 
-    # Sort segments by start time and merge overlaps
-    sorted_segs = sorted(segments, key=lambda s: s["start"])
-    merged = []
-    for seg in sorted_segs:
-        if merged and seg["start"] <= merged[-1]["end"]:
-            merged[-1]["end"] = max(merged[-1]["end"], seg["end"])
-        else:
-            merged.append({"start": seg["start"], "end": seg["end"]})
+    # Sort segments by start time and merge overlaps / near-adjacent cuts
+    merged = merge_segments(segments, max_gap=merge_gap)
 
     # Invert to get keep ranges
     keep_ranges = []

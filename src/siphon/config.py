@@ -128,6 +128,9 @@ class LLMConfig(BaseModel):
     confidence_threshold: float = 0.75
     min_segment_duration: int = 7
     max_segment_duration: int = 300
+    # Merge cuts whose gap is this many seconds or less into one cut, so a
+    # sliver of audio isn't left between back-to-back ads. 0 disables.
+    merge_gap_seconds: float = 2.0
     claude_concurrency: int = 3
 
 

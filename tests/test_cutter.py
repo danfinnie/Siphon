@@ -8,7 +8,13 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from siphon.cutter import cut_segments, extract_audio, get_duration, has_real_video_stream
+from siphon.cutter import (
+    cut_segments,
+    extract_audio,
+    get_duration,
+    has_real_video_stream,
+    merge_segments,
+)
 
 
 def _has_ffmpeg() -> bool:
@@ -116,6 +122,71 @@ class TestCutSegmentsMocked:
         assert mock_run.call_count >= 2
         # Should have validated the output
         mock_validate.assert_called_once()
+
+
+class TestMergeSegments:
+    def test_merges_overlaps_without_gap(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 15.0, "end": 25.0}]
+        assert merge_segments(segs) == [{"start": 10.0, "end": 25.0}]
+
+    def test_small_gap_kept_by_default(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 21.0, "end": 30.0}]
+        assert len(merge_segments(segs)) == 2
+
+    def test_merges_gap_under_threshold(self):
+        segs = [{"start": 21.5, "end": 30.0}, {"start": 10.0, "end": 20.0}]
+        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 30.0}]
+
+    def test_merges_gap_exactly_at_threshold(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 22.0, "end": 30.0}]
+        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 30.0}]
+
+    def test_keeps_gap_over_threshold(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 22.5, "end": 30.0}]
+        assert merge_segments(segs, max_gap=2.0) == segs
+
+    def test_chains_multiple_close_segments(self):
+        segs = [
+            {"start": 10.0, "end": 20.0},
+            {"start": 21.0, "end": 30.0},
+            {"start": 31.5, "end": 40.0},
+            {"start": 60.0, "end": 70.0},
+        ]
+        assert merge_segments(segs, max_gap=2.0) == [
+            {"start": 10.0, "end": 40.0},
+            {"start": 60.0, "end": 70.0},
+        ]
+
+    def test_contained_segment_does_not_shrink_end(self):
+        segs = [{"start": 10.0, "end": 50.0}, {"start": 20.0, "end": 30.0}]
+        assert merge_segments(segs, max_gap=2.0) == [{"start": 10.0, "end": 50.0}]
+
+    def test_does_not_mutate_input(self):
+        segs = [{"start": 10.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
+        merge_segments(segs, max_gap=2.0)
+        assert segs[0] == {"start": 10.0, "end": 20.0, "label": "a"}
+
+    def test_empty(self):
+        assert merge_segments([], max_gap=2.0) == []
+
+    @patch("shutil.move")
+    @patch("siphon.cutter.validate_file")
+    @patch("siphon.cutter.get_duration")
+    @patch("siphon.cutter.subprocess.run")
+    def test_cut_segments_uses_merge_gap(self, mock_run, mock_duration, mock_validate, mock_move):
+        mock_duration.return_value = 600.0
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        mock_validate.return_value = True
+
+        cut_segments(
+            "/tmp/test.mp3",
+            [{"start": 10.0, "end": 40.0}, {"start": 41.0, "end": 60.0}],
+            output_path="/tmp/output.mp3",
+            merge_gap=2.0,
+        )
+
+        # One merged cut leaves two keep-ranges (0-10, 60-600): 2 extractions + 1 concat
+        assert mock_run.call_count == 3
 
 
 # ------------------------------------------------------------------ #

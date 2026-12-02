@@ -539,7 +539,7 @@ class TestHtmxActions:
 
 
 class TestUIAccessByClientIP:
-    """The UI is open to localhost and Tailnet devices, closed to everyone else."""
+    """The UI is open to every client, not just localhost."""
 
     @pytest.fixture
     def make_client(self, config, tmp_path):
@@ -558,15 +558,14 @@ class TestUIAccessByClientIP:
                 os.chdir(old_cwd)
         return _make
 
-    @pytest.mark.parametrize("ip", ["100.101.102.103", "fd7a:115c:a1e0::1"])
-    async def test_tailnet_device_allowed(self, make_client, ip):
+    @pytest.mark.parametrize("ip", ["100.101.102.103", "fd7a:115c:a1e0::1", "192.168.1.50", "203.0.113.9"])
+    async def test_any_device_allowed(self, make_client, ip):
         async with make_client(ip) as c:
             resp = await c.get("/ui/")
         assert resp.status_code == 200
         assert "Dashboard" in resp.text
 
-    @pytest.mark.parametrize("ip", ["203.0.113.9", "192.168.1.50"])
-    async def test_non_tailnet_device_forbidden(self, make_client, ip):
-        async with make_client(ip) as c:
-            resp = await c.get("/ui/")
+    async def test_media_still_tailnet_only(self, make_client):
+        async with make_client("203.0.113.9") as c:
+            resp = await c.get("/media/test-feed/x.mp4")
         assert resp.status_code == 403

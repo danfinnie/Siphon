@@ -187,7 +187,7 @@ def create_app(config: SiphonConfig) -> FastAPI:
     # Media routes — Tailnet-only, no auth needed
     app.include_router(media_router)
 
-    # Web UI — localhost or Tailnet, no auth needed
+    # Web UI — open to any client, no auth needed
     app.include_router(ui_router)
 
     # Static images (logo, icons) — must mount on app, not router
@@ -218,8 +218,8 @@ def create_app(config: SiphonConfig) -> FastAPI:
             else:
                 del _banned[client_ip]
 
-        # Localhost or Tailnet only for /ui/ and /media/
-        if request.url.path.startswith(("/ui", "/media/")):
+        # Tailnet-only for /media/
+        if request.url.path.startswith("/media/"):
             if not _is_local_or_tailnet(client_ip):
                 return Response(status_code=403, content="Forbidden")
 

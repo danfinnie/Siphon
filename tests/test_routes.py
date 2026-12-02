@@ -157,3 +157,14 @@ class TestRefresh:
             assert resp.status_code == 202
             data = resp.json()
             assert data["status"] == "accepted"
+
+
+class TestMediaContainment:
+    async def test_link_out_of_the_download_folder_is_refused(self, client, auth_headers, config, tmp_path):
+        secret = tmp_path / "secret.txt"
+        secret.write_text("config")
+        media_dir = os.path.join(config.storage.download_dir, "test-feed")
+        os.makedirs(media_dir, exist_ok=True)
+        os.symlink(str(secret), os.path.join(media_dir, "leak.mp3"))
+        resp = await client.get("/media/test-feed/leak.mp3", headers=auth_headers)
+        assert resp.status_code == 400

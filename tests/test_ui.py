@@ -569,3 +569,35 @@ class TestUIAccessByClientIP:
         async with make_client("203.0.113.9") as c:
             resp = await c.get("/media/test-feed/x.mp4")
         assert resp.status_code == 403
+
+
+class TestFeedFolderSafety:
+    async def test_delete_with_a_path_for_a_name_touches_nothing(self, client, config, tmp_path):
+        os.makedirs(config.storage.download_dir, exist_ok=True)
+        precious = tmp_path / "precious.txt"
+        precious.write_text("keep me")
+        resp = await client.post("/ui/feed-action", data={"feed_name": "..", "action": "delete"},
+                                 follow_redirects=False)
+        assert resp.status_code == 303
+        assert precious.exists()
+        assert [f.name for f in config.feeds] == ["test-feed"]
+
+    async def test_rename_moves_file_paths_without_rewriting_file_names(self, client, config):
+        from siphon.db import Database
+
+        old_dir = os.path.join(config.storage.download_dir, "test-feed")
+        os.makedirs(old_dir, exist_ok=True)
+        old_path = os.path.join(old_dir, "test-feed-ep1.mp3")
+        open(old_path, "wb").close()
+        db = Database(config.storage.database)
+        db.insert_episode(video_id="ep1", feed_name="test-feed", title="Ep", status="done")
+        db.update_episode_status("ep1", "test-feed", "done", file_path=old_path)
+
+        await client.post("/ui/feed-action", data={
+            "feed_name": "test-feed", "action": "rename", "new_name": "renamed-feed",
+        }, follow_redirects=False)
+
+        new_path = db.get_episode("ep1", "renamed-feed")["file_path"]
+        db.close()
+        assert new_path == os.path.join(config.storage.download_dir, "renamed-feed", "test-feed-ep1.mp3")
+        assert os.path.isfile(new_path)

@@ -1161,11 +1161,17 @@ def _do_rename(request, config, db, feed_name, new_name):
     try:
         if os.path.isdir(old_dir) and not os.path.exists(new_dir):
             os.rename(old_dir, new_dir)
-            # Update file paths in DB
-            db.conn.execute(
-                "UPDATE episodes SET file_path = REPLACE(file_path, ?, ?) WHERE feed_name = ?",
-                (feed_name, new_name, new_name),
-            )
+            # Point each file path at the new folder.  (A SQL REPLACE of the feed name
+            # rewrote every occurrence in the path, e.g. feed "data" in C:\\siphon-data\\...)
+            rows = db.conn.execute(
+                "SELECT video_id, file_path FROM episodes WHERE feed_name = ? AND file_path IS NOT NULL",
+                (new_name,),
+            ).fetchall()
+            for row in rows:
+                db.conn.execute(
+                    "UPDATE episodes SET file_path = ? WHERE video_id = ? AND feed_name = ?",
+                    (os.path.join(new_dir, os.path.basename(row["file_path"])), row["video_id"], new_name),
+                )
             db.conn.commit()
     except OSError:
         pass  # Old dir didn't exist or had an invalid name — no files to move
@@ -1177,12 +1183,24 @@ def _do_rename(request, config, db, feed_name, new_name):
     return _redirect(request, "/ui/feeds")
 
 
+def _feed_dir(download_dir: str, feed_name: str) -> str | None:
+    """The feed's media folder, or None when ``feed_name`` would point anywhere but a
+    folder directly inside ``download_dir`` (e.g. ``..`` or an absolute Windows path)."""
+    feed_dir = os.path.join(download_dir, feed_name)
+    real = os.path.normcase(os.path.realpath(feed_dir))
+    if os.path.dirname(real) != os.path.normcase(os.path.realpath(download_dir)):
+        return None
+    return feed_dir
+
+
 def _do_delete(request, config, db, feed_name):
+    if not any(f.name == feed_name for f in config.feeds):
+        return _redirect(request, "/ui/feeds")
     config.feeds = [f for f in config.feeds if f.name != feed_name]
 
     download_dir = config.storage.download_dir
-    feed_dir = os.path.join(download_dir, feed_name)
-    if os.path.isdir(feed_dir):
+    feed_dir = _feed_dir(download_dir, feed_name)
+    if feed_dir and os.path.isdir(feed_dir):
         for f in os.listdir(feed_dir):
             try:
                 os.remove(os.path.join(feed_dir, f))

@@ -30,13 +30,29 @@ class TestRunLLMTrim:
         mock_transcribe.return_value = {"text": "ad read", "segments": [], "duration": 300.0}
         segs = [
             {"start": 10.0, "end": 45.0, "type": "ad", "label": "a", "confidence": 0.95},
-            {"start": 46.0, "end": 80.0, "type": "ad", "label": "b", "confidence": 0.95},
+            {"start": 60.0, "end": 80.0, "type": "ad", "label": "b", "confidence": 0.95},
         ]
         mock_detect.return_value = {"segments": segs}
 
         run_llm_trim("/audio.mp3", feed, llm)
 
         mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap)
+
+    @patch("siphon.llm_trim.cut_segments")
+    @patch("siphon.llm_trim.detect_ads")
+    @patch("siphon.llm_trim.transcribe")
+    def test_back_to_back_ads_reach_the_cutter_as_one_cut(self, mock_transcribe, mock_detect, mock_cut):
+        feed, _ = _make_feed()
+        mock_transcribe.return_value = {"text": "ad read", "segments": [], "duration": 300.0}
+        mock_detect.return_value = {"segments": [
+            {"start": 10.0, "end": 45.0, "type": "ad", "label": "a", "confidence": 0.95},
+            {"start": 46.5, "end": 80.0, "type": "ad", "label": "b", "confidence": 0.6},
+        ]}
+
+        run_llm_trim("/audio.mp3", feed, LLMConfig(merge_gap_seconds=2.0))
+
+        cut = mock_cut.call_args.args[1]
+        assert [(c["start"], c["end"]) for c in cut] == [(10.0, 80.0)]
 
     @patch("siphon.llm_trim.cut_segments")
     @patch("siphon.llm_trim.detect_ads")

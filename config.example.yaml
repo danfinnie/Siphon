@@ -62,7 +62,7 @@ llm:
   confidence_threshold: 0.75
   min_segment_duration: 7
   max_segment_duration: 300
-  merge_gap_seconds: 2            # also cut content this short between ads (0 = only the 1 s minimum)
+  merge_gap_seconds: 2            # ads this close together are cut as one chunk, gap included (0 = only touching ads)
 
 defaults:
   mode: "video"

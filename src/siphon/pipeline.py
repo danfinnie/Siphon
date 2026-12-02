@@ -18,9 +18,11 @@ Gemini, applies ffmpeg cuts, and sets the episode to done.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
+import shutil
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -35,6 +37,8 @@ from siphon.activity import (
 from siphon.ad_detect import LLMAuthError, LLMTransientError
 from siphon.config import SiphonConfig, resolve_feed
 from siphon.db import Database
+from siphon.episode_files import original_path, remove_extras, staging_path
+from siphon.episode_files import transcript_path as _episode_transcript_path
 from siphon.downloader import (
     download_video,
     extract_feed_metadata,
@@ -75,11 +79,7 @@ def recover_interrupted(config: SiphonConfig, db: Database) -> None:
 
 def _transcript_path(config: SiphonConfig, feed_name: str, video_id: str) -> str:
     """Return the expected transcript JSON path for an episode."""
-    import re
-    safe_id = re.sub(r'[^\w-]', '_', video_id)[:80]
-    return os.path.join(
-        config.storage.download_dir, feed_name, f"{safe_id}_transcript.json"
-    )
+    return _episode_transcript_path(config.storage.download_dir, feed_name, video_id)
 
 
 async def _get_file_duration(loop, path: str) -> int | None:
@@ -110,6 +110,43 @@ def _delete_file(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def _cut_keeping_original(
+    file_path: str,
+    segments: list[dict],
+    keep_original: bool,
+    merge_gap: float,
+    applied: list,
+    chime: bool = False,
+    chime_volume: float = 0.5,
+    report: dict | None = None,
+) -> tuple[float | None, float | None]:
+    """Cut ``segments`` out of ``file_path`` in place, first keeping a copy of the original.
+
+    Returns (duration before, duration after) in seconds; either may be None if unreadable.
+    ``applied`` is filled with the ranges that were actually removed.
+    """
+    from siphon.cutter import cut_segments, get_duration
+
+    try:
+        before = get_duration(file_path)
+    except Exception:
+        before = None
+    if keep_original:
+        original = original_path(file_path)
+        # never overwrite the true original with an already-cut file (e.g. on a retry)
+        if not os.path.exists(original):
+            shutil.copy2(file_path, original)
+    cut_segments(
+        file_path, segments, merge_gap=merge_gap, applied=applied,
+        chime=chime, chime_volume=chime_volume, report=report,
+    )
+    try:
+        after = get_duration(file_path)
+    except Exception:
+        after = None
+    return before, after
 
 
 # ---------------------------------------------------------------------- #
@@ -659,6 +696,8 @@ async def _process_downloads_inner(config: SiphonConfig, db: Database) -> None:
                     )
                 finally:
                     worker_done("download")
+
+    await _redownload_pass(config, db)
 
     await _prune_disk(config, db)
     worker_done("checking_downloads")
@@ -1210,6 +1249,7 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
             confidence_threshold=config.llm.confidence_threshold,
             min_duration=config.llm.min_segment_duration,
             max_duration=config.llm.max_segment_duration,
+            merge_gap=config.llm.merge_gap_seconds,
         )
 
         logger.info(
@@ -1220,13 +1260,21 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
         # Cut with ffmpeg — validate output, retry once, fall back to uncut if still bad
         ffmpeg_duration = 0.0
         cut_failed = False
+        keep_data = config.storage.keep_inspection_data
+        applied_cuts: list[dict] = []
+        chime_report: dict = {}
+        original_duration = final_duration = None
         if high_confidence and file_path:
             t0_ffmpeg = time.time()
             for attempt in range(2):
                 try:
-                    await loop.run_in_executor(
-                        None, cut_segments, file_path, high_confidence,
-                        None, config.llm.merge_gap_seconds,
+                    original_duration, final_duration = await loop.run_in_executor(
+                        None,
+                        functools.partial(
+                            _cut_keeping_original, file_path, high_confidence, keep_data,
+                            config.llm.merge_gap_seconds, applied_cuts,
+                            config.llm.chime_on_cut, config.llm.chime_volume, chime_report,
+                        ),
                     )
                     ffmpeg_duration = time.time() - t0_ffmpeg
                     logger.info("Applied %d cuts to %s in %.1fs", len(high_confidence), file_path, ffmpeg_duration)
@@ -1239,17 +1287,22 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
                         log_activity(f"LLM cut failed, serving uncut: {title[:40]}", feed=feed_name, level="warning")
                         cut_failed = True
                         high_confidence = []  # Record 0 cuts applied
+                        applied_cuts.clear()
+                        chime_report.clear()
+                        if keep_data:
+                            _delete_file(original_path(file_path))  # file is unchanged; no copy needed
 
         # Normalize timestamps after cuts
         if file_path and not cut_failed:
             from siphon.cutter import normalize_timestamps
             await loop.run_in_executor(None, normalize_timestamps, file_path)
 
-        # Delete transcript file
-        try:
-            os.remove(transcript_file)
-        except OSError:
-            pass
+        # Delete transcript file (kept for the Episodes page when keep_inspection_data is on)
+        if not keep_data:
+            try:
+                os.remove(transcript_file)
+            except OSError:
+                pass
 
         # Update file_size after cuts
         new_size = None
@@ -1262,6 +1315,17 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
             "high_confidence": high_confidence,
             "marginal": marginal,
         }
+        if applied_cuts:
+            audit["applied_cuts"] = [
+                {"start": round(c["start"], 2), "end": round(c["end"], 2)} for c in applied_cuts
+            ]
+        if chime_report.get("chime_count"):
+            audit["chime_seconds"] = round(chime_report["chime_seconds"], 3)
+            audit["chime_count"] = chime_report["chime_count"]
+        if original_duration is not None:
+            audit["original_duration"] = round(original_duration, 2)
+        if final_duration is not None:
+            audit["final_duration"] = round(final_duration, 2)
 
         update_kwargs = {
             "llm_trim_status": "done",
@@ -1323,6 +1387,108 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
         worker_done("claude")
 
 
+async def _redownload_pass(config: SiphonConfig, db: Database) -> None:
+    """Download again the episodes the user asked for on the Episodes page.
+
+    Each one keeps its current copy, and stays in the feed, until the new download has finished and
+    been checked. A request that cannot be met records why on the episode and changes nothing else.
+    """
+    for episode in db.get_redownload_requests(limit=20):
+        if check_paused():
+            return
+        title = episode.get("title") or episode["video_id"]
+        feed_config = next((fc for fc in config.feeds if fc.name == episode["feed_name"]), None)
+        if feed_config is None:
+            _redownload_failed(db, episode, "This episode's feed is no longer in the config.")
+            continue
+        resolved = resolve_feed(feed_config, config.defaults)
+        if resolved.type != "podcast":
+            _redownload_failed(db, episode, "Downloading again is only available for podcast feeds.")
+            continue
+
+        log_activity(f"Re-downloading {title[:50]}", feed=episode["feed_name"])
+        worker_start("download")
+        try:
+            problem = await _redownload_podcast_episode(episode, resolved, config, db)
+        except Exception as exc:
+            logger.exception("Re-download failed for %s/%s", episode["feed_name"], episode["video_id"])
+            problem = f"The download failed: {exc}"
+        finally:
+            worker_done("download")
+        if problem:
+            _redownload_failed(db, episode, problem)
+
+
+def _redownload_failed(db: Database, episode: dict, message: str) -> None:
+    logger.warning("Re-download of %s/%s not done: %s", episode["feed_name"], episode["video_id"], message)
+    log_activity(f"Re-download not done: {message[:80]}", feed=episode["feed_name"], level="warning")
+    db.update_episode_status(
+        episode["video_id"], episode["feed_name"], episode["status"],
+        redownload_requested=0, error=f"{message} Your existing copy was left as it was.",
+    )
+
+
+async def _redownload_podcast_episode(episode, resolved, config, db) -> str | None:
+    """Download a podcast episode again and swap it in. Returns None on success, or why it was not done.
+
+    The new audio goes to a staging file and replaces the episode's file only once it has been
+    downloaded, checked and found long enough; until then nothing existing is touched. The kept
+    original and the transcript belong to the old audio, so they are removed when the new file goes in.
+    """
+    from siphon.cutter import normalize_timestamps, validate_file
+    from siphon.podcast import download_podcast_audio, episode_filename, fetch_podcast_rss, parse_podcast_feed
+
+    video_id = episode["video_id"]   # the GUID for podcasts
+    feed_name = episode["feed_name"]
+    loop = asyncio.get_event_loop()
+
+    xml_bytes = await loop.run_in_executor(None, fetch_podcast_rss, resolved.url)
+    feed_data = parse_podcast_feed(xml_bytes)
+    audio_url = next((ep["audio_url"] for ep in feed_data.get("episodes", []) if ep["guid"] == video_id), None)
+    if audio_url is None:
+        return "The podcast's feed no longer lists this episode, so it cannot be downloaded again."
+
+    output_path = os.path.join(config.storage.download_dir, feed_name, episode_filename(video_id, audio_url))
+    staging = staging_path(output_path)
+    try:
+        await loop.run_in_executor(None, download_podcast_audio, audio_url, staging)
+
+        if not await loop.run_in_executor(None, validate_file, staging):
+            return "The new download was corrupt."
+        duration = await _get_file_duration(loop, staging)
+        filter_reason = _post_download_filter(duration, resolved)
+        if filter_reason:
+            return f"The new download was skipped by the length filter ({filter_reason}, {duration}s)."
+
+        old_path = episode.get("file_path")
+        try:
+            os.replace(staging, output_path)   # fails, leaving the old copy in place, if it is in use
+        except OSError as exc:
+            return f"The new file could not replace the old one ({exc}). Try again in a moment."
+    finally:
+        _delete_file(staging)
+
+    # the new audio is in; what belonged to the old audio goes
+    if old_path and old_path != output_path:
+        _delete_file(old_path)
+    remove_extras(config.storage.download_dir, {**episode, "file_path": old_path or output_path})
+
+    await loop.run_in_executor(None, normalize_timestamps, output_path)
+    file_size = os.path.getsize(output_path)
+
+    update: dict = dict(
+        file_path=output_path, file_size=file_size, mime_type="audio/mpeg", duration=duration,
+        redownload_requested=0, error=None, llm_retry_count=0,
+    )
+    if resolved.llm_trim:
+        update.update(llm_trim_status="pending", llm_cuts_applied=0, llm_segments_json=None)
+    db.update_episode_status(
+        video_id, feed_name, "pending_whisper" if resolved.llm_trim else "done", **update,
+    )
+    logger.info("Re-downloaded podcast %s for feed %s", video_id, feed_name)
+    return None
+
+
 # ---------------------------------------------------------------------- #
 # Disk pruning
 # ---------------------------------------------------------------------- #
@@ -1343,6 +1509,7 @@ async def _prune_disk(config: SiphonConfig, db: Database) -> None:
                         os.remove(ep["file_path"])
                     except OSError:
                         pass
+                remove_extras(config.storage.download_dir, ep)
                 db.update_episode_status(ep["video_id"], ep["feed_name"], "pruned")
                 logger.info("Pruned %s from %s (per-feed limit)", ep["video_id"], ep["feed_name"])
 
@@ -1360,6 +1527,7 @@ async def _prune_disk(config: SiphonConfig, db: Database) -> None:
                     os.remove(ep["file_path"])
                 except OSError:
                     pass
+            remove_extras(config.storage.download_dir, ep)
             db.update_episode_status(ep["video_id"], ep["feed_name"], "pruned")
             usage -= file_size
             logger.info("Pruned %s from %s (disk limit)", ep["video_id"], ep["feed_name"])
@@ -1501,15 +1669,8 @@ async def _auto_prune_pocketcasts(config: SiphonConfig, db: Database) -> None:
                 except OSError:
                     pass
 
-            # Delete transcript
-            transcript = os.path.join(
-                config.storage.download_dir, fc.name,
-                f"{ep['video_id']}_transcript.json",
-            )
-            try:
-                os.remove(transcript)
-            except OSError:
-                pass
+            # Delete the kept original and transcript
+            remove_extras(config.storage.download_dir, ep)
 
             db.update_episode_status(ep["video_id"], fc.name, "pruned")
             pruned_total += 1

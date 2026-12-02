@@ -46,6 +46,7 @@ Available at `http://localhost:8585/ui/`, or from any other device at `http://<h
 - **Dashboard** with system stats, lifetime metrics, and insights (most stale feeds, disk hogs, longest processing, cut stats)
 - **Feed management** — add/edit/delete feeds with all per-feed config options, type-aware forms (YouTube vs podcast)
 - **OPML import** for bulk podcast migration from Pocket Casts or other apps
+- **Episodes page** — open any processed episode to read its transcript with the cut ads highlighted, see exactly what was cut (ads that ran back to back appear as one cut) and what was flagged but not cut, and play the original and cleaned audio side by side. A **Process again** card sends the episode back through the queue with your current settings: "Redo ad detection" reuses the saved transcript, "Re-transcribe and redo" also runs Whisper again, and "Re-download and redo everything" fetches the episode from the podcast's feed again, so it works for any podcast episode even when no original was kept (an episode that was filtered, pruned or failed gets "Download and process"). A re-download goes to a separate file and only replaces the current copy once it has downloaded and passed checks, so a failed attempt changes nothing; a finished episode stays in the feed until then. Tick "Every episode" on the list to find episodes that were never processed. Redone episodes leave the feed until they are done. Podcasts that insert different ads on each download may give a different result. Needs `storage.keep_inspection_data: true` to keep the original audio and transcript of new episodes (about twice the disk per cut episode; older episodes still list their cuts)
 - **Live activity log** in sticky footer with queue status, worker activity, and timing
 - **Sort & filter** — bidirectional sort by name, date, LLM cuts, SB cuts, size, time saved; filter by YouTube, Podcast, LLM, SponsorBlock
 - **Search** — instant feed search from the header
@@ -171,7 +172,11 @@ python -m pytest tests/
 | `llm` | `gemini_thinking_level` | none | Thinking depth for Gemini 3+ models (`low`/`high`); unset uses the model default |
 | `llm` | `word_timestamps_max_minutes` | `45` | Max episode length for word-level timestamps |
 | `llm` | `confidence_threshold` | `0.75` | Minimum confidence to cut a detected segment |
+| `llm` | `merge_gap_seconds` | `2` | Detected ads this close together are cut as one chunk, gap included, and a weaker or shorter segment next to a sure ad goes with it |
+| `llm` | `chime_on_cut` | `false` | Insert a short chime wherever an ad was cut so you can hear it (one per cut; ads cut together get one). Audio-only mp3 and aac files only |
+| `llm` | `chime_volume` | `0.5` | Chime loudness, 0.05 to 0.9 |
 | `storage` | `max_disk_gb` | `1000` | Auto-prune oldest episodes when exceeded |
+| `storage` | `keep_inspection_data` | `false` | Keep each episode's original (pre-cut) audio and transcript for the Episodes page. Not counted towards `max_disk_gb`; removed when the episode is pruned |
 
 ### Per-feed overrides
 
@@ -186,6 +191,7 @@ Every feed can override the defaults above. Set these in `config.yaml` under eac
 | `block_shorts` | `true` | Filter out YouTube Shorts (< 60s) |
 | `min_duration_seconds` | `0` | Skip episodes shorter than this |
 | `date_cutoff` | none | Ignore episodes published before this date (YYYYMMDD) |
+| `max_age_days` | none | Ignore episodes older than this many days (a rolling alternative to `date_cutoff`; the later of the two applies). Off by default |
 | `title_exclude` | `[]` | Skip episodes whose title contains any of these strings |
 | `prompt_extra` | none | Append additional instructions to the default ad-detection prompt |
 | `prompt_override` | none | Replace the default prompt entirely with a custom one |

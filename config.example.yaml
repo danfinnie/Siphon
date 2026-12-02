@@ -28,6 +28,7 @@ storage:
   download_dir: "/path/to/downloads"
   database: "./siphon.db"
   max_disk_gb: 1000
+  keep_inspection_data: false     # keep original audio + transcript for the Episodes page (~2x disk per cut episode)
   youtube_keep_per_feed: 50
   podcast_keep_per_feed: 200
 
@@ -62,7 +63,9 @@ llm:
   confidence_threshold: 0.75
   min_segment_duration: 7
   max_segment_duration: 300
-  merge_gap_seconds: 2            # also cut content this short between ads (0 = only the 1 s minimum)
+  merge_gap_seconds: 2            # ads this close together are cut as one chunk, gap included (0 = only touching ads)
+  chime_on_cut: false             # short chime where an ad was cut (one per cut; mp3/aac only)
+  chime_volume: 0.5               # chime loudness, 0.05-0.9
 
 defaults:
   mode: "video"
@@ -78,6 +81,7 @@ defaults:
   block_shorts: true
   min_duration_seconds: 60
   date_cutoff: null
+  max_age_days: null              # rolling alternative to date_cutoff: skip episodes older than N days
   title_exclude: []
   llm_trim: false
 

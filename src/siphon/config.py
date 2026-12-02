@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import textwrap
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Optional, Union
 
@@ -71,6 +71,9 @@ class StorageConfig(BaseModel):
     download_dir: str
     database: str
     max_disk_gb: int = 100
+    # Keep each episode's original (pre-cut) audio and its transcript so the Episodes page can
+    # show what was cut and let you compare. Uses roughly twice the disk per cut episode.
+    keep_inspection_data: bool = False
     youtube_keep_per_feed: int = 50
     podcast_keep_per_feed: int = 200
 
@@ -130,10 +133,15 @@ class LLMConfig(BaseModel):
     confidence_threshold: float = 0.75
     min_segment_duration: int = 7
     max_segment_duration: int = 300
-    # Content between two cuts (or between a cut and either end of the file)
-    # that is this many seconds or shorter is cut too, so a sliver of audio
-    # isn't left between back-to-back ads. 0 keeps only the cutter's 1 s floor.
+    # Detected ads this many seconds apart or closer are judged and cut as one
+    # chunk, gap included: a lower-confidence or short segment next to a sure
+    # ad goes with it. The cutter also drops content this short between cuts
+    # or at either end of the file (never less than its own 1 s floor).
     merge_gap_seconds: float = Field(2.0, ge=0)
+    # Insert a short chime wherever an ad was cut, so you can hear that something was removed.
+    # One chime per cut: ads that were cut together get just one. mp3 and aac audio only.
+    chime_on_cut: bool = False
+    chime_volume: float = 0.5
     llm_concurrency: int = Field(3, validation_alias=AliasChoices("llm_concurrency", "claude_concurrency"))
 
 
@@ -174,6 +182,8 @@ class FeedDefaults(BaseModel):
     block_shorts: bool = True
     min_duration_seconds: int = 60
     date_cutoff: str | None = None
+    # Rolling alternative to date_cutoff: ignore episodes older than this many days
+    max_age_days: int | None = Field(None, ge=1)
     title_exclude: list[str] = []
     llm_trim: bool = False
 
@@ -217,6 +227,7 @@ class FeedConfig(BaseModel):
     block_shorts: Optional[bool] = None
     min_duration_seconds: Optional[int] = None
     date_cutoff: Optional[str] = None
+    max_age_days: Optional[int] = Field(None, ge=1)
     title_exclude: Optional[list[str]] = None
     llm_trim: Optional[bool] = None
 
@@ -267,6 +278,7 @@ class ResolvedFeed(BaseModel):
     block_shorts: bool
     min_duration_seconds: int
     date_cutoff: str | None
+    max_age_days: int | None = None
     title_exclude: list[str]
     llm_trim: bool
 
@@ -312,6 +324,11 @@ def resolve_feed(feed: FeedConfig, defaults: FeedDefaults) -> ResolvedFeed:
     merged["prompt_override"] = feed.prompt_override
     merged["display_name"] = feed.display_name
     merged["pc_url"] = feed.pc_url
+    # A rolling age limit becomes a date cutoff (YYYYMMDD); the later of the two wins
+    if merged.get("max_age_days"):
+        rolling = (datetime.now(timezone.utc) - timedelta(days=merged["max_age_days"])).strftime("%Y%m%d")
+        explicit = merged.get("date_cutoff")
+        merged["date_cutoff"] = max(explicit, rolling) if explicit else rolling
     return ResolvedFeed(**merged)
 
 

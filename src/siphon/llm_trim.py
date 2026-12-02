@@ -128,6 +128,7 @@ def _run_pipeline(
         confidence_threshold=llm_config.confidence_threshold,
         min_duration=llm_config.min_segment_duration,
         max_duration=llm_config.max_segment_duration,
+        merge_gap=llm_config.merge_gap_seconds,
     )
 
     logger.info(
@@ -137,7 +138,12 @@ def _run_pipeline(
 
     # Step 5: Cut
     if high_confidence:
-        cut_segments(file_path, high_confidence, merge_gap=llm_config.merge_gap_seconds)
+        cut_segments(
+            file_path, high_confidence,
+            merge_gap=llm_config.merge_gap_seconds,
+            chime=llm_config.chime_on_cut,
+            chime_volume=llm_config.chime_volume,
+        )
         logger.info("Applied %d cuts to %s", len(high_confidence), file_path)
 
     # Build audit data

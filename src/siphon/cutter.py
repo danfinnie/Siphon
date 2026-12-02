@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 
@@ -23,7 +24,7 @@ def extract_audio(video_path: str, output_path: str) -> None:
         output_path,
     ]
     logger.info("Extracting audio from %s to %s", video_path, output_path)
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg audio extraction failed: {result.stderr[:300]}")
 
@@ -37,7 +38,7 @@ def get_duration(file_path: str) -> float:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr[:300]}")
     return float(result.stdout.strip())
@@ -54,7 +55,7 @@ def validate_file(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         logger.warning("File validation failed for %s: %s", file_path, result.stderr[:200])
         return False
@@ -94,7 +95,7 @@ def has_real_video_stream(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         return False
     for line in result.stdout.strip().split("\n"):
@@ -128,7 +129,7 @@ def normalize_timestamps(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         return False
 
@@ -172,7 +173,7 @@ def normalize_timestamps(file_path: str) -> bool:
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
         if result.returncode != 0:
             logger.warning("Timestamp normalization failed: %s", result.stderr[-300:])
             return False
@@ -200,14 +201,15 @@ def normalize_timestamps(file_path: str) -> bool:
 MIN_KEEP_SECONDS = 1.0
 
 
-def _probe_streams(file_path: str) -> list[dict]:
+def _probe_streams(file_path: str, fmt: str | None = None) -> list[dict]:
     cmd = [
         "ffprobe", "-v", "error",
+        *(["-f", fmt] if fmt else []),
         "-show_entries", "stream=index,codec_type,codec_name:stream_disposition=attached_pic",
         "-of", "json",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {file_path}: {result.stderr[-300:]}")
     return json.loads(result.stdout or "{}").get("streams", [])
@@ -225,9 +227,21 @@ def _is_cover_art(stream: dict) -> bool:
     return stream.get("codec_type") == "video" and bool((stream.get("disposition") or {}).get("attached_pic"))
 
 
-def _content_streams(file_path: str) -> list[dict]:
+def _content_streams(file_path: str, fmt: str | None = None) -> list[dict]:
     """Audio streams and real video streams -- no cover art, data or text tracks."""
-    return [s for s in _probe_streams(file_path) if s.get("codec_type") == "audio" or _is_real_video(s)]
+    return [s for s in _probe_streams(file_path, fmt) if s.get("codec_type") == "audio" or _is_real_video(s)]
+
+
+def _container_format(file_path: str) -> str | None:
+    """The demuxer ffprobe picked for ``file_path`` (e.g. ``mp3``, ``mov``), or None."""
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=format_name", "-of", "csv=p=0", file_path]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = result.stdout if result.returncode == 0 and isinstance(result.stdout, str) else ""
+    name = out.strip().split(",")[0]
+    return name if re.fullmatch(r"\w+", name) else None
 
 
 def _stream_signature(streams: list[dict]) -> list[str]:
@@ -273,11 +287,91 @@ def _keep_ranges(
     return len(merged), keep
 
 
+# Chime marking where an ad was cut: two soft bell notes (A5 then E6) with a short lead-in.
+CHIME_SECONDS = 1.7
+_CHIME_ENCODERS = {"mp3": ("libmp3lame", "128k"), "aac": ("aac", "96k")}
+
+
+def _chime_expression(volume: float) -> str:
+    """ffmpeg aevalsrc expression for the chime: decaying bell notes with a 3 ms attack."""
+    def note(freq: float, start: float) -> str:
+        u = f"(t-{start})"
+        partials = f"(sin(2*PI*{freq}*{u})+0.35*sin(4*PI*{freq}*{u})+0.12*sin(6*PI*{freq}*{u}))"
+        return f"if(gte(t\\,{start})\\,min(1\\,{u}*300)*exp(-4.5*{u})*{partials}\\,0)"
+    return f"{volume}*0.45*({note(880, 0.15)}+{note(1318.51, 0.40)})"
+
+
+def audio_stream_info(file_path: str) -> dict | None:
+    """Codec, sample rate and channels of the first audio stream, and whether there is real video."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=codec_type,codec_name,sample_rate,channels",
+        "-of", "json", file_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        streams = json.loads(result.stdout or "{}").get("streams", [])
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    audio = next((st for st in streams if st.get("codec_type") == "audio"), None)
+    if audio is None:
+        return None
+    return {
+        "codec": audio.get("codec_name"),
+        "sample_rate": int(audio.get("sample_rate") or 0),
+        "channels": int(audio.get("channels") or 0),
+        "has_video": has_real_video_stream(file_path),
+    }
+
+
+def make_chime(output_path: str, info: dict, volume: float = 0.5) -> float | None:
+    """Write the chime to ``output_path`` in the episode's codec, sample rate and channel count.
+
+    Matching the episode means it can be joined to the cut audio without re-encoding anything.
+    Returns the chime's length in seconds, or None if it could not be made.
+    """
+    encoder, bitrate = _CHIME_ENCODERS[info["codec"]]
+    volume = min(max(float(volume), 0.05), 0.9)   # 0.9 keeps the two overlapping notes from clipping
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", f"aevalsrc={_chime_expression(volume)}:s={info['sample_rate']}:d={CHIME_SECONDS}",
+        "-ac", str(info["channels"]), "-ar", str(info["sample_rate"]),
+        "-c:a", encoder, "-b:a", bitrate,
+        output_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+        if result.returncode != 0:
+            logger.warning("Could not make the chime: %s", result.stderr[-300:])
+            return None
+        return get_duration(output_path)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as exc:
+        logger.warning("Could not make the chime: %s", exc)
+        return None
+
+
+def _removed_ranges(kept: list[tuple[float, float]], total_duration: float) -> list[dict]:
+    """The parts of ``[0, total_duration]`` not covered by ``kept`` (sorted, non-overlapping)."""
+    removed = []
+    prev_end = 0.0
+    for start, end in kept:
+        if start - prev_end > 0.01:
+            removed.append({"start": prev_end, "end": start})
+        prev_end = end
+    if total_duration - prev_end > 0.01:
+        removed.append({"start": prev_end, "end": total_duration})
+    return removed
+
+
 def cut_segments(
     input_path: str,
     segments: list[dict],
     output_path: str | None = None,
     merge_gap: float = 0.0,
+    applied: list | None = None,
+    chime: bool = False,
+    chime_volume: float = 0.5,
+    report: dict | None = None,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -294,6 +388,16 @@ def cut_segments(
     Content left between cuts that is ``merge_gap`` seconds or shorter is cut
     along with them (see ``_keep_ranges``), so back-to-back ads don't leave a
     sliver of audio behind.
+
+    If ``applied`` is a list, it is filled with the ranges that were actually removed
+    (``{"start", "end"}`` in seconds on the original timeline): the cuts after merging,
+    plus any scraps and keyframe-less pieces that were dropped with them.
+
+    With ``chime`` a short chime is inserted at every cut (including one at the very start or end
+    of the episode) so a listener can hear where an ad was removed. Ads that were merged into one
+    cut get one chime. It is only added to audio-only mp3 and aac files with a single audio
+    stream; for anything else the cut is made without it. If ``report`` is a dict it receives
+    ``chime_seconds`` and ``chime_count`` when chimes were inserted.
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -316,15 +420,29 @@ def cut_segments(
 
     ext = os.path.splitext(input_path)[1]
     content = _content_streams(input_path)
+    # Probe the pieces as the same container as the source. A stream-copied piece has no
+    # header for ffprobe to go on, and ffmpeg 6.1 has guessed an mp3 piece to be VVC video,
+    # which got the piece dropped as streamless.
+    source_format = _container_format(input_path)
     if not content:
         raise RuntimeError(f"No audio or video streams found in {input_path}")
     expected_signature = _stream_signature(content)
+
+    chime_info = None
+    if chime:
+        info = audio_stream_info(input_path)
+        if (info and not info["has_video"] and len(content) == 1
+                and info["codec"] in _CHIME_ENCODERS and info["sample_rate"] > 0):
+            chime_info = info
+        else:
+            logger.info("Not adding a chime to %s: only audio-only mp3 and aac files are supported", input_path)
     maps = [arg for s in content for arg in ("-map", f"0:{s['index']}")]
 
     # Use temp dir for intermediate files
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create individual segment files
         segment_files = []
+        kept_ranges: list[tuple[float, float]] = []
         kept_duration = 0.0
         for i, (start, end) in enumerate(keep_ranges):
             seg_path = os.path.join(tmpdir, f"seg_{i:04d}{ext}")
@@ -340,13 +458,13 @@ def cut_segments(
                 "-c", "copy",
                 seg_path,
             ]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
             if result.returncode != 0:
                 logger.error("ffmpeg segment extraction failed: %s", result.stderr[-300:])
                 raise RuntimeError(f"ffmpeg segment extraction failed for range {start}-{end}")
             # Every piece must carry the same streams or the concat demuxer
             # mismatches them; a piece with no video keyframe has no video.
-            seg_signature = _stream_signature(_content_streams(seg_path))
+            seg_signature = _stream_signature(_content_streams(seg_path, source_format))
             if seg_signature != expected_signature:
                 logger.warning(
                     "Dropping %.1fs piece %.1f-%.1f of %s: streams %s, expected %s",
@@ -354,18 +472,43 @@ def cut_segments(
                 )
                 continue
             segment_files.append(seg_path)
+            kept_ranges.append((start, end))
             kept_duration += end - start
 
         if not segment_files:
             raise RuntimeError(f"No usable pieces left after cutting {input_path}")
 
-        # Create concat list file
+        chime_path = None
+        chime_length = 0.0
+        if chime_info is not None:
+            chime_path = os.path.join(tmpdir, f"chime{ext}")
+            made = make_chime(chime_path, chime_info, chime_volume)
+            if made is None:
+                chime_path = None   # carry on without it rather than fail the cut
+            else:
+                chime_length = made
+
+        # Concat list: the kept pieces in order, with a chime wherever something was removed
+        # (one per removed range, so ads cut together get one chime)
+        def _concat_line(path: str) -> str:
+            # ffmpeg concat requires forward slashes and escaped single quotes
+            escaped = path.replace("\\", "/").replace("'", "'\\''")
+            return f"file '{escaped}'\n"
+
         list_path = os.path.join(tmpdir, "concat.txt")
-        with open(list_path, "w") as f:
-            for seg_path in segment_files:
-                # ffmpeg concat requires forward slashes and escaped single quotes
-                escaped = seg_path.replace("\\", "/").replace("'", "'\\''")
-                f.write(f"file '{escaped}'\n")
+        chimes_added = 0
+        prev_end = 0.0
+        with open(list_path, "w", encoding="utf-8") as f:
+            for seg_path, (start, end) in zip(segment_files, kept_ranges):
+                if chime_path is not None and start - prev_end > 0.01:
+                    f.write(_concat_line(chime_path))
+                    chimes_added += 1
+                f.write(_concat_line(seg_path))
+                prev_end = end
+            if chime_path is not None and total_duration - prev_end > 0.01:
+                f.write(_concat_line(chime_path))
+                chimes_added += 1
+        kept_duration += chimes_added * chime_length
 
         # Concat to temp file (not directly to output)
         temp_output = os.path.join(tmpdir, f"output{ext}")
@@ -379,7 +522,7 @@ def cut_segments(
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
         if result.returncode != 0:
             logger.error("ffmpeg concat failed: %s", result.stderr[-300:])
             raise RuntimeError(f"ffmpeg concat failed: {result.stderr[-300:]}")
@@ -399,4 +542,9 @@ def cut_segments(
         import shutil
         final = output_path or input_path
         shutil.move(temp_output, final)
+        if applied is not None:
+            applied[:] = _removed_ranges(kept_ranges, total_duration)
+        if report is not None and chimes_added:
+            report["chime_seconds"] = chime_length
+            report["chime_count"] = chimes_added
         return final

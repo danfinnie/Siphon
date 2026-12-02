@@ -23,7 +23,7 @@ def extract_audio(video_path: str, output_path: str) -> None:
         output_path,
     ]
     logger.info("Extracting audio from %s to %s", video_path, output_path)
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg audio extraction failed: {result.stderr[:300]}")
 
@@ -37,7 +37,7 @@ def get_duration(file_path: str) -> float:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr[:300]}")
     return float(result.stdout.strip())
@@ -54,7 +54,7 @@ def validate_file(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         logger.warning("File validation failed for %s: %s", file_path, result.stderr[:200])
         return False
@@ -94,7 +94,7 @@ def has_real_video_stream(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         return False
     for line in result.stdout.strip().split("\n"):
@@ -128,7 +128,7 @@ def normalize_timestamps(file_path: str) -> bool:
         "-of", "csv=p=0",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         return False
 
@@ -172,7 +172,7 @@ def normalize_timestamps(file_path: str) -> bool:
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
         if result.returncode != 0:
             logger.warning("Timestamp normalization failed: %s", result.stderr[-300:])
             return False
@@ -207,7 +207,7 @@ def _probe_streams(file_path: str) -> list[dict]:
         "-of", "json",
         file_path,
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {file_path}: {result.stderr[-300:]}")
     return json.loads(result.stdout or "{}").get("streams", [])
@@ -340,7 +340,7 @@ def cut_segments(
                 "-c", "copy",
                 seg_path,
             ]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
             if result.returncode != 0:
                 logger.error("ffmpeg segment extraction failed: %s", result.stderr[-300:])
                 raise RuntimeError(f"ffmpeg segment extraction failed for range {start}-{end}")
@@ -361,7 +361,7 @@ def cut_segments(
 
         # Create concat list file
         list_path = os.path.join(tmpdir, "concat.txt")
-        with open(list_path, "w") as f:
+        with open(list_path, "w", encoding="utf-8") as f:
             for seg_path in segment_files:
                 # ffmpeg concat requires forward slashes and escaped single quotes
                 escaped = seg_path.replace("\\", "/").replace("'", "'\\''")
@@ -379,7 +379,7 @@ def cut_segments(
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
         if result.returncode != 0:
             logger.error("ffmpeg concat failed: %s", result.stderr[-300:])
             raise RuntimeError(f"ffmpeg concat failed: {result.stderr[-300:]}")

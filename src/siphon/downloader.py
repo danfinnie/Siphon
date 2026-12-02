@@ -11,29 +11,100 @@ import os
 from collections.abc import Sequence
 
 import yt_dlp
+from yt_dlp.postprocessor.common import PostProcessor
 
 from siphon.config import CookiesConfig, ResolvedFeed
 
 logger = logging.getLogger(__name__)
 
-# yt-dlp player clients used for cookie-authenticated YouTube downloads.
-#
-# Left to its own defaults yt-dlp picks ``web_creator`` for YouTube Premium
-# sessions and ``tv_downgraded`` for other logged-in sessions.  As of 2026-08
-# YouTube answers ``web_creator`` stream URLs with HTTP 403 unless a PO token
-# is supplied, and ``tv_downgraded`` fails with "The page needs to be reloaded"
-# (yt-dlp/yt-dlp#17389).  The maintainers' interim guidance for cookie users is
-# the ``web_embedded`` client, which serves the full DASH format set with a
-# logged-in session.  ``web`` is deliberately left out: YouTube forces SABR
-# streaming on it, leaving only the 360p progressive format 18, which would
-# silently win the ``/best`` format fallback instead of failing over to the
-# anonymous retry in :func:`download_video`.
-DEFAULT_PLAYER_CLIENTS: tuple[str, ...] = ("web_embedded", "tv_downgraded")
+# Player clients for cookie-authenticated YouTube downloads are left to
+# yt-dlp unless ``youtube.player_clients`` is configured.  yt-dlp's defaults
+# follow YouTube's changes release by release, while a pin goes stale
+# silently: ``web_embedded`` (pinned 2026-08 when ``web_creator`` 403'd) was
+# moved to SABR-only streaming around 2026-11-19 and served nothing but the
+# 360p progressive format 18 for days.  A client that YouTube breaks now
+# fails loudly instead -- see :data:`_MIN_MUXED_FALLBACK_HEIGHT` -- and
+# :func:`download_video` retries such failures anonymously.
+
+# A muxed (progressive) format at or below this height is never accepted as
+# the ``/best`` fallback of a video download.  When YouTube forces SABR
+# streaming on a player client, the DASH formats vanish and the only thing
+# left is the 360p progressive format 18; letting the fallback pick it turns
+# a broken client into a silent quality collapse instead of a failure that
+# the anonymous retry can recover from.  Every normal video still has DASH
+# video-only formats (matched by ``bestvideo``) at any resolution.
+_MIN_MUXED_FALLBACK_HEIGHT = 360
 
 # Files yt-dlp leaves next to the final download that must never be mistaken
 # for it: partial/resume data and thumbnails (intermediate merge/keyframe files
 # are matched by name below).
 _NON_MEDIA_SUFFIXES = (".part", ".ytdl", ".webp", ".jpg", ".jpeg", ".png")
+
+
+class _YtDlpLogger:
+    """Route yt-dlp's warnings into Siphon's log.
+
+    yt-dlp's warnings are often the only early sign of a YouTube-side change
+    ("formats have been skipped ... SABR-only streaming", "Some SponsorBlock
+    segments are from a video of different duration").  Errors are left to
+    the exception the caller logs; progress chatter is dropped.
+    """
+
+    def debug(self, msg: str) -> None:
+        pass
+
+    def info(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        logger.warning("yt-dlp: %s", msg.removeprefix("WARNING: "))
+
+    def error(self, msg: str) -> None:
+        logger.debug("yt-dlp: %s", msg)
+
+
+class _SponsorBlockReport(PostProcessor):
+    """Record which SponsorBlock segments yt-dlp actually cut.
+
+    Runs after ModifyChapters.  yt-dlp can end up with fewer segments than
+    the SponsorBlock API lists for the same video (it drops segments whose
+    recorded video duration differs from the download's, and queries a
+    different endpoint), so the counts shown to the user come from here
+    rather than from a separate API query.
+    """
+
+    def __init__(self, categories: Sequence[str]) -> None:
+        super().__init__()
+        self._categories = set(categories)
+        self.segments = 0
+        self.seconds = 0.0
+
+    def run(self, info: dict) -> tuple[list, dict]:
+        ranges = sorted(
+            (float(c["start_time"]), float(c["end_time"]))
+            for c in info.get("sponsorblock_chapters") or []
+            if c.get("category") in self._categories
+        )
+        self.segments = len(ranges)
+        total, cur_start, cur_end = 0.0, None, None
+        for start, end in ranges:
+            if cur_end is None or start > cur_end:
+                if cur_end is not None:
+                    total += cur_end - cur_start
+                cur_start, cur_end = start, end
+            else:
+                cur_end = max(cur_end, end)
+        if cur_end is not None:
+            total += cur_end - cur_start
+        self.seconds = round(total, 1)
+        return [], info
+
+
+def _video_format(quality: int | str) -> str:
+    if quality == "max":
+        return f"bestvideo+bestaudio/best[vcodec!=none][height>{_MIN_MUXED_FALLBACK_HEIGHT}]"
+    floor = f"[height>{_MIN_MUXED_FALLBACK_HEIGHT}]" if int(quality) > _MIN_MUXED_FALLBACK_HEIGHT else ""
+    return f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}][vcodec!=none]{floor}"
 
 
 def build_extract_opts(cookies: CookiesConfig, max_entries: int | None = None) -> dict:
@@ -59,20 +130,16 @@ def build_download_opts(
 ) -> dict:
     """Build full yt-dlp download options based on feed config.
 
-    With ``use_cookies`` the browser cookie jar is attached and yt-dlp's
-    player-client selection is pinned to ``player_clients`` (defaulting to
-    :data:`DEFAULT_PLAYER_CLIENTS`).  Without cookies yt-dlp's own anonymous
-    client defaults are left untouched.
+    With ``use_cookies`` the browser cookie jar is attached, and yt-dlp's
+    player-client selection is pinned to ``player_clients`` when given
+    (otherwise yt-dlp chooses).  Without cookies yt-dlp's own anonymous
+    client defaults are always used.
     """
     postprocessors: list[dict] = []
 
     if feed.mode == "video":
-        if feed.quality == "max":
-            fmt = "bestvideo+bestaudio/best[vcodec!=none]"
-        else:
-            fmt = f"bestvideo[height<={feed.quality}]+bestaudio/best[height<={feed.quality}][vcodec!=none]"
         opts: dict = {
-            "format": fmt,
+            "format": _video_format(feed.quality),
             "merge_output_format": "mp4",
         }
     else:
@@ -87,11 +154,12 @@ def build_download_opts(
             }
         )
 
-    # Common metadata / thumbnail postprocessors
-    postprocessors.append({"key": "FFmpegMetadata"})
-    postprocessors.append({"key": "EmbedThumbnail"})
-
-    # SponsorBlock postprocessors
+    # Postprocessor order follows yt-dlp's own CLI: SponsorBlock cuts happen
+    # before metadata and thumbnail embedding.  Cutting after EmbedThumbnail
+    # (the order used until 2026-11) broke two ways: the stream-copy concat
+    # turned the cover-art stream into a regular multi-frame video track
+    # (which a later ffmpeg pass could then pick over the real video), and
+    # the embedded chapters described the uncut timeline.
     if feed.sponsorblock:
         postprocessors.append(
             {
@@ -103,15 +171,34 @@ def build_download_opts(
             {
                 "key": "ModifyChapters",
                 "remove_sponsor_segments": feed.sponsorblock_categories,
-                "force_keyframes": True,
+                # force_keyframes re-encodes the *entire* video (not just the
+                # cut points) with ffmpeg's default encoder.  It was enabled
+                # in 2026-03 to avoid frozen frames/macroblocking at cut
+                # points, but with the cover art already embedded the
+                # re-encode failed on every single video and the download
+                # was retried with stream copy -- so stream-copy cuts are what
+                # has always shipped.  A working re-encode would mean CPU-
+                # pegged, hour-long transcodes of long videos to H.264.
+                "force_keyframes": False,
             }
         )
+
+    postprocessors.append({"key": "FFmpegMetadata"})
+    postprocessors.append({"key": "EmbedThumbnail"})
 
     opts.update(
         {
             "outtmpl": f"{download_dir}/{feed.name}/%(id)s.%(ext)s",
             "quiet": True,
-            "no_warnings": True,
+            "no_warnings": False,
+            "noprogress": True,
+            "logger": _YtDlpLogger(),
+            # Always download afresh.  Reusing a file left by an earlier
+            # failed attempt makes ModifyChapters enforce a strict check that
+            # the file's duration matches YouTube's metadata within 1 s, which
+            # livestream VODs routinely miss -- every retry then failed with
+            # "Cannot cut video since the real and expected durations mismatch".
+            "overwrites": True,
             "writethumbnail": True,
             "postprocessors": postprocessors,
         }
@@ -119,8 +206,8 @@ def build_download_opts(
 
     if use_cookies:
         opts["cookiesfrombrowser"] = (cookies.browser,)
-        clients = list(player_clients) if player_clients else list(DEFAULT_PLAYER_CLIENTS)
-        opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        if player_clients:
+            opts["extractor_args"] = {"youtube": {"player_client": list(player_clients)}}
 
     return opts
 
@@ -138,52 +225,20 @@ def extract_feed_metadata(
         raise Exception(str(exc)) from exc
 
 
-def _run_download(video_url: str, opts: dict) -> dict:
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(video_url, download=True)
-    return info  # type: ignore[return-value]
+def _run_download(video_url: str, opts: dict, feed: ResolvedFeed) -> dict:
+    """One yt-dlp download.  Raises ``yt_dlp.utils.DownloadError`` on failure.
 
-
-def _remove_intermediate_files(download_dir: str, feed_name: str) -> None:
-    """Delete leftovers of a failed force_keyframes postprocessing run."""
-    for pattern in ("*.temp.*", "*.keyframes.*"):
-        for tmp in glob.glob(f"{download_dir}/{feed_name}/{pattern}"):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-def _download_attempt(
-    video_url: str,
-    feed: ResolvedFeed,
-    cookies: CookiesConfig,
-    download_dir: str,
-    player_clients: Sequence[str] | None,
-    *,
-    use_cookies: bool,
-) -> dict:
-    """One download attempt, including the force_keyframes → stream-copy fallback.
-
-    Raises ``yt_dlp.utils.DownloadError`` when the attempt fails.
+    For SponsorBlock feeds the returned info carries
+    ``siphon_sponsorblock = (segments_cut, seconds_cut)``.
     """
-    opts = build_download_opts(feed, cookies, download_dir, player_clients, use_cookies=use_cookies)
-    try:
-        return _run_download(video_url, opts)
-    except yt_dlp.utils.DownloadError as exc:
-        # Only a postprocessing failure with force_keyframes on is worth a
-        # stream-copy retry; anything else propagates to the caller.
-        if "Postprocessing" not in str(exc) or not feed.sponsorblock:
-            raise
-        logger.warning("force_keyframes failed for %s, retrying with stream copy", video_url)
-        _remove_intermediate_files(download_dir, feed.name)
-        opts_fallback = build_download_opts(
-            feed, cookies, download_dir, player_clients, use_cookies=use_cookies
-        )
-        for pp in opts_fallback.get("postprocessors", []):
-            if pp.get("key") == "ModifyChapters":
-                pp["force_keyframes"] = False
-        return _run_download(video_url, opts_fallback)
+    report = _SponsorBlockReport(feed.sponsorblock_categories) if feed.sponsorblock else None
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        if report is not None:
+            ydl.add_post_processor(report, when="post_process")
+        info = ydl.extract_info(video_url, download=True)
+    if report is not None and isinstance(info, dict):
+        info["siphon_sponsorblock"] = (report.segments, report.seconds)
+    return info  # type: ignore[return-value]
 
 
 def download_video(
@@ -195,22 +250,21 @@ def download_video(
 ) -> dict:
     """Download a single video and return its info dict.
 
-    Two layers of fallback:
+    If the cookie-authenticated download fails — YouTube rejecting the
+    logged-in player clients with HTTP 403, a client reduced to SABR-only
+    streaming (no acceptable format), a video whose owner disabled embedding,
+    an expired browser session — the whole download is retried anonymously
+    with yt-dlp's default clients.  That gives up Premium and members-only
+    access for that one video rather than not downloading it.
 
-    * If SponsorBlock postprocessing fails with force_keyframes, the attempt
-      is retried once with force_keyframes=False (stream copy).
-    * If the cookie-authenticated download fails outright — YouTube rejecting
-      the logged-in player clients with HTTP 403, a video whose owner disabled
-      embedding, an expired browser session — the whole download is retried
-      anonymously with yt-dlp's default clients.  That gives up Premium and
-      members-only access for that one video rather than not downloading it.
-
-    Raises a plain ``Exception`` carrying yt-dlp's message when every attempt
-    fails.
+    Raises a plain ``Exception`` carrying yt-dlp's message when both attempts
+    fail.
     """
     try:
-        return _download_attempt(
-            video_url, feed, cookies, download_dir, player_clients, use_cookies=True
+        return _run_download(
+            video_url,
+            build_download_opts(feed, cookies, download_dir, player_clients, use_cookies=True),
+            feed,
         )
     except yt_dlp.utils.DownloadError as exc:
         cookie_err = str(exc).strip()
@@ -220,8 +274,10 @@ def download_video(
         video_url, cookie_err[:160],
     )
     try:
-        return _download_attempt(
-            video_url, feed, cookies, download_dir, player_clients, use_cookies=False
+        return _run_download(
+            video_url,
+            build_download_opts(feed, cookies, download_dir, player_clients, use_cookies=False),
+            feed,
         )
     except yt_dlp.utils.DownloadError as exc:
         anon_err = str(exc).strip()

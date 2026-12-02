@@ -671,7 +671,7 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
     video_url = f"https://www.youtube.com/watch?v={video_id}"
 
     loop = asyncio.get_event_loop()
-    await loop.run_in_executor(
+    info = await loop.run_in_executor(
         None, download_video, video_url, resolved,
         config.cookies, config.storage.download_dir,
         config.youtube.player_clients,
@@ -721,14 +721,23 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
             db.update_episode_status(video_id, feed_name, "filtered", filter_reason=filter_reason, duration=duration)
             return
 
-        # Query SponsorBlock for segment info if enabled
+        # Record the SponsorBlock cuts yt-dlp actually made.  The API is
+        # queried as well, purely to flag downloads where yt-dlp cut fewer
+        # segments than SponsorBlock lists (they used to be reported as cut).
         sb_kwargs: dict = {}
         if resolved.sponsorblock:
             from siphon.sponsorblock import get_segment_info
-            sb_cuts, sb_secs = await loop.run_in_executor(
+            applied = info.get("siphon_sponsorblock") if isinstance(info, dict) else None
+            api_cuts, api_secs = await loop.run_in_executor(
                 None, get_segment_info, video_id, resolved.sponsorblock_categories,
             )
+            sb_cuts, sb_secs = applied if applied is not None else (api_cuts, api_secs)
             logger.info("SponsorBlock segments for %s: %d (%.1fs removed)", video_id, sb_cuts, sb_secs)
+            if applied is not None and api_cuts > sb_cuts:
+                logger.warning(
+                    "SponsorBlock lists %d segments (%.1fs) for %s/%s but yt-dlp cut only %d (%.1fs)",
+                    api_cuts, api_secs, feed_name, video_id, sb_cuts, sb_secs,
+                )
             sb_kwargs = {"sb_cuts_applied": sb_cuts, "sb_seconds_removed": sb_secs}
 
         # Normalize timestamps (fixes SB stream-copy desync)

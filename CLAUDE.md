@@ -55,7 +55,7 @@ Templates use conditional extends: `{% if not is_htmx %}{% extends "base.html" %
 YouTube URLs auto-detected from URL (youtube.com, youtu.be, m.youtube.com). Everything else is podcast. No manual type picker in add form.
 
 ### SponsorBlock
-Categories must be sent as `json.dumps(list)` not `str(list)` — the API silently returns 0 with Python's `str()` format (single quotes). SB cuts happen in yt-dlp postprocessors with `force_keyframes: True` for clean video transitions.
+Categories must be sent as `json.dumps(list)` not `str(list)` — the API silently returns 0 with Python's `str()` format (single quotes). SB cuts happen in yt-dlp postprocessors (stream copy, `force_keyframes: False` — it re-encodes the whole file, and never once succeeded in production). Postprocessor order must match yt-dlp's CLI: SponsorBlock → ModifyChapters → FFmpegMetadata → EmbedThumbnail. Cutting after the thumbnail is embedded demotes the cover to a regular video track. `sb_cuts_applied` records what yt-dlp actually cut (`_SponsorBlockReport`), not the API count.
 
 ### Duration
 YouTube Data API playlistItems.list does NOT return duration. We make a separate videos.list call (same 1 unit/50 videos cost) to get `contentDetails.duration` (ISO 8601) and `regionRestriction`. Post-download, ffprobe captures actual duration as safety net.
@@ -72,7 +72,8 @@ Download functions set the correct next status atomically (`pending_whisper` if 
 - Whisper prompt piped via stdin, not CLI arg (Windows 32K char limit)
 - Region-blocked videos filtered during discovery via `contentDetails.regionRestriction`
 - Claude CLI failures are typed in `ad_detect.py`: `ClaudeAuthError` (logged out → worker pauses 10 min, alert in tray + activity footer), `ClaudeTransientError` (529 / usage limit / stdin race → backoff, no strike), plain `ClaudeCLIError` (3 strikes → `LLM: skipped`). With `--output-format json` the CLI reports errors in stdout `result`, not stderr. The CLI is spawned at NORMAL priority on purpose (its hard-coded 3 s stdin guard loses races when starved)
-- yt-dlp with YouTube Premium cookies defaults to the `web_creator` client, which 403s without a PO token (since 2026-08). `downloader.py` pins `player_client` to `web_embedded,tv_downgraded` (override via `youtube.player_clients`) and retries anonymously if the cookie download fails. Downloads that suddenly 403 across every feed = check yt-dlp version and client selection, not cookies
+- YouTube player clients: don't pin them in code. Pins go stale silently: `web_embedded` (pinned 2026-08 when `web_creator` 403'd) became SABR-only around 2026-11-19, and every download was 360p for days. yt-dlp picks clients (override via `youtube.player_clients`), the muxed `/best` fallback refuses ≤360p (`_MIN_MUXED_FALLBACK_HEIGHT`) so a SABR'd client fails over to the anonymous retry, and yt-dlp warnings go to siphon.log (`yt-dlp: ...`). Downloads that suddenly 403 or drop quality across every feed = upgrade yt-dlp (`pip install --user -U "yt-dlp[default]"`) and check client selection, not cookies
+- Media files go through ffmpeg stream copy in several places (`cutter.py`). Always map streams explicitly: ffmpeg's default selection keeps one video stream by its own ranking, and has picked a cover PNG over the real video. Every concat piece must carry the same streams (a piece with no video keyframe has no video track), and ffmpeg can exit 0 while writing an mp4 with no moov atom, so cut output is validated (duration, video present) before replacing the original
 
 ## Commit Convention
 Always run tests before committing. Include `Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>` in commit messages. Push after each commit. User prefers autonomous milestone commits, not batching.

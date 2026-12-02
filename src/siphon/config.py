@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional, Union
 
@@ -95,9 +97,8 @@ class YouTubeConfig(BaseModel):
     api_key: str
     quota_cooldown_hours: int = 4
     country: str = "US"
-    # yt-dlp player clients for cookie-authenticated downloads.  None uses
-    # Siphon's built-in default (siphon.downloader.DEFAULT_PLAYER_CLIENTS);
-    # ["default"] hands the choice back to yt-dlp.
+    # yt-dlp player clients for cookie-authenticated downloads.  None lets
+    # yt-dlp choose (recommended -- pins go stale as YouTube changes clients).
     player_clients: list[str] | None = None
 
 
@@ -132,6 +133,28 @@ class LLMConfig(BaseModel):
     llm_concurrency: int = Field(3, validation_alias=AliasChoices("llm_concurrency", "claude_concurrency"))
 
 
+def normalize_date_cutoff(v: object) -> str | None:
+    """Coerce a date cutoff to ``YYYYMMDD``.
+
+    Filters compare cutoffs to ``YYYYMMDD`` upload dates as strings, so any
+    other format (``2026-01-01``, ``1/1/26``, a YAML date) silently breaks
+    the comparison. Unrecognized strings are passed through unchanged.
+    """
+    if v is None or v == "":
+        return None
+    if hasattr(v, "strftime"):  # YAML parses bare 2026-01-01 as a date
+        return v.strftime("%Y%m%d")
+    s = str(v).strip()
+    if re.fullmatch(r"\d{8}", s):
+        return s
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%m/%d/%y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y%m%d")
+        except ValueError:
+            continue
+    return s
+
+
 class FeedDefaults(BaseModel):
     mode: Literal["video", "audio"] = "video"
     quality: Quality = 1440
@@ -149,6 +172,11 @@ class FeedDefaults(BaseModel):
     date_cutoff: str | None = None
     title_exclude: list[str] = []
     llm_trim: bool = False
+
+    @field_validator("date_cutoff", mode="before")
+    @classmethod
+    def _validate_date_cutoff(cls, v: object) -> str | None:
+        return normalize_date_cutoff(v)
 
     @field_validator("quality", mode="before")
     @classmethod
@@ -200,6 +228,11 @@ class FeedConfig(BaseModel):
 
     # Pocket Casts private URL (not in FeedDefaults)
     pc_url: Optional[str] = None
+
+    @field_validator("date_cutoff", mode="before")
+    @classmethod
+    def _validate_date_cutoff(cls, v: object) -> str | None:
+        return normalize_date_cutoff(v)
 
     @field_validator("quality", mode="before")
     @classmethod

@@ -1,4 +1,4 @@
-"""Ad segment detection using Claude CLI with structured output."""
+"""Ad segment detection using the Gemini API with structured output."""
 
 from __future__ import annotations
 
@@ -6,18 +6,14 @@ import json
 import logging
 import os
 import re
-import subprocess
-import sys
-import tempfile
-import time
 from typing import Any
 
 from siphon.config import LLMConfig, ResolvedFeed
 
 logger = logging.getLogger(__name__)
 
-# JSON Schema for Claude's structured output
-AD_SEGMENTS_SCHEMA = json.dumps({
+# JSON Schema for Gemini's structured output
+AD_SEGMENTS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "segments": {
@@ -36,70 +32,95 @@ AD_SEGMENTS_SCHEMA = json.dumps({
         },
     },
     "required": ["segments"],
-})
+}
 
-CLI_TIMEOUT_SECONDS = 300
+REQUEST_TIMEOUT_SECONDS = 300
+DEFAULT_MODEL = "gemini-2.5-flash"
+API_KEY_ENV_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 
-class ClaudeCLIError(RuntimeError):
-    """The Claude CLI run failed for an episode-specific or unknown reason.
+class LLMError(RuntimeError):
+    """The Gemini request failed for an episode-specific or unknown reason.
 
     The pipeline counts these against the episode (three strikes → skipped).
     """
 
 
-class ClaudeAuthError(ClaudeCLIError):
-    """The CLI is logged out or its OAuth session could not be refreshed.
+class LLMAuthError(LLMError):
+    """No API key, or Gemini rejected the key.
 
-    Systemic: every run fails until someone runs ``claude /login`` on the
-    host, so the pipeline pauses the worker and raises an alert instead of
-    burning each episode's retries.
+    Systemic: every request fails until someone fixes ``llm.gemini_api_key``
+    (or ``GEMINI_API_KEY``), so the pipeline pauses the worker and raises an
+    alert instead of burning each episode's retries.
     """
 
 
-class ClaudeTransientError(ClaudeCLIError):
-    """Server overload, usage limit, or the CLI's stdin race.
+class LLMTransientError(LLMError):
+    """Server overload, rate/quota limit, timeout, or a network error.
 
     Expected to clear on its own; the pipeline backs off and retries later
     without penalising the episode.
     """
 
 
-# Matched against the lower-cased CLI error text.  Auth is checked first so
-# "OAuth session expired" can never be read as transient.  Numeric HTTP codes
-# need word boundaries: "150000 tokens" must not look like a 500.
+# Matched against the lower-cased error text when no HTTP status is known.
+# Auth is checked first so "api key expired" can never be read as transient.
+# Numeric HTTP codes need word boundaries: "150000 tokens" must not look like a 500.
 _AUTH_RE = re.compile(
-    r"failed to authenticate|oauth|not logged in|/login|authentication_error"
-    r"|invalid api key|invalid x-api-key|unauthorized|\b401\b"
+    r"api key not valid|api_key_invalid|invalid api key|api key expired|permission_denied"
+    r"|unauthenticated|unauthorized|\b401\b|\b403\b"
 )
 _TRANSIENT_RE = re.compile(
-    r"overloaded|\b5(?:00|02|03|04|29)\b|rate.?limit|usage limit|limit reached|resets at"
-    r"|no stdin data received|internal server error|econnreset|etimedout|econnrefused"
-    r"|network error|fetch failed|connection error"
+    r"overloaded|unavailable|resource_exhausted|quota|rate.?limit|deadline_exceeded"
+    r"|\b5(?:00|02|03|04)\b|\b429\b|internal server error|timed? ?out|timeout"
+    r"|econnreset|etimedout|econnrefused|network error|connection error|connection reset"
 )
-_STDIN_RACE_MARKER = "no stdin data received"
+
+
+def resolve_api_key(llm_config: LLMConfig | None = None) -> str | None:
+    """API key from config, falling back to GEMINI_API_KEY / GOOGLE_API_KEY."""
+    if llm_config is not None and llm_config.gemini_api_key:
+        return llm_config.gemini_api_key
+    for var in API_KEY_ENV_VARS:
+        if os.environ.get(var):
+            return os.environ[var]
+    return None
+
+
+def classify_failure(reason: str, status_code: int | None = None) -> type[LLMError]:
+    """Map a Gemini failure to the exception class the pipeline should see."""
+    if status_code in (401, 403):
+        return LLMAuthError
+    low = reason.lower()
+    if _AUTH_RE.search(low):
+        return LLMAuthError
+    if status_code is not None and (status_code == 429 or status_code >= 500):
+        return LLMTransientError
+    if _TRANSIENT_RE.search(low):
+        return LLMTransientError
+    return LLMError
 
 
 def resolve_prompt(feed: ResolvedFeed, llm_config: LLMConfig) -> str:
     """Build the final prompt for ad detection.
 
-    If claude_prompt_override is set, use it exclusively.
-    Otherwise, use the global default_ad_prompt + any claude_prompt_extra.
+    If prompt_override is set, use it exclusively.
+    Otherwise, use the global default_ad_prompt + any prompt_extra.
     """
-    if feed.claude_prompt_override:
-        return feed.claude_prompt_override
+    if feed.prompt_override:
+        return feed.prompt_override
     prompt = llm_config.default_ad_prompt
-    if feed.claude_prompt_extra:
-        prompt += "\n\nAdditional instructions:\n" + feed.claude_prompt_extra
+    if feed.prompt_extra:
+        prompt += "\n\nAdditional instructions:\n" + feed.prompt_extra
     return prompt
 
 
-def build_transcript_for_claude(
+def build_transcript_for_llm(
     transcript_text: str,
     segments: list,
     words: list | None,
 ) -> str:
-    """Build a dual-format transcript for Claude with segments and word timestamps.
+    """Build a dual-format transcript for the LLM with segments and word timestamps.
 
     When word timestamps are available, produces:
         SEGMENTS (for understanding content):
@@ -138,68 +159,55 @@ def build_transcript_for_claude(
     return transcript_text
 
 
-def _cli_creationflags() -> int:
-    """Process-creation flags for the CLI subprocess.
+def _make_client(api_key: str):
+    """Build a Gemini client.  Split out so tests can patch it."""
+    from google import genai
+    from google.genai import types
 
-    Siphon itself runs at below-normal priority (see ``__main__``) and children
-    inherit that.  The CLI must be spawned at NORMAL explicitly: its CPU cost
-    is a few seconds of startup, but it guards stdin with a hard-coded 3 s
-    timer, and a below-normal process starved by ffmpeg, Whisper or a game
-    loses that race even though the prompt is already sitting in the pipe.
-    """
-    return 0x00000020 if sys.platform == "win32" else 0  # NORMAL_PRIORITY_CLASS
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_SECONDS * 1000),
+    )
 
 
-def cli_failure_reason(result: subprocess.CompletedProcess) -> str:
-    """Best human-readable reason for a non-zero CLI exit.
-
-    With ``--output-format json`` the CLI reports auth, overload and API errors
-    inside the stdout envelope (``is_error: true``, ``result: "..."``) and
-    leaves stderr empty, so stdout is consulted first.
-    """
-    text = ""
+def _error_from_exception(exc: Exception) -> LLMError:
+    """Translate a google-genai / httpx exception into an LLMError subclass."""
+    status_code = getattr(exc, "code", None)
+    if not isinstance(status_code, int):
+        status_code = None
+    reason = " ".join(str(exc).split()) or type(exc).__name__
     try:
-        payload = json.loads(result.stdout or "")
-    except (json.JSONDecodeError, TypeError):
-        payload = None
-    if isinstance(payload, dict):
-        text = str(payload.get("result") or payload.get("error") or payload.get("message") or "")
-    if not text.strip():
-        text = result.stderr or ""
-    if not text.strip():
-        text = f"exit code {result.returncode} with no output"
-    return " ".join(text.split())
+        import httpx
 
-
-def classify_cli_failure(reason: str) -> type[ClaudeCLIError]:
-    """Map a CLI failure message to the exception class the pipeline should see."""
-    low = reason.lower()
-    if _AUTH_RE.search(low):
-        return ClaudeAuthError
-    if _TRANSIENT_RE.search(low):
-        return ClaudeTransientError
-    return ClaudeCLIError
+        if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+            return LLMTransientError(f"Gemini request failed ({type(exc).__name__}): {reason[:300]}")
+    except ImportError:  # pragma: no cover - httpx is a dependency of google-genai
+        pass
+    err_cls = classify_failure(reason, status_code)
+    prefix = f"Gemini API error {status_code}" if status_code else "Gemini request failed"
+    return err_cls(f"{prefix}: {reason[:300]}")
 
 
 def detect_ads(
     transcript_text: str,
     prompt: str,
-    model: str = "claude-sonnet-4-6",
-    effort: str = "medium",
+    model: str = DEFAULT_MODEL,
+    thinking_level: str | None = None,
     words: list | None = None,
     segments: list | None = None,
     title: str | None = None,
     feed_name: str | None = None,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Invoke Claude CLI to detect ad segments in a transcript.
+    """Ask Gemini to detect ad segments in a transcript.
 
     Returns the structured output dict: {"segments": [...]}
 
-    Raises :class:`ClaudeAuthError` / :class:`ClaudeTransientError` /
-    :class:`ClaudeCLIError` so the pipeline can tell a logged-out CLI or an
+    Raises :class:`LLMAuthError` / :class:`LLMTransientError` /
+    :class:`LLMError` so the pipeline can tell a missing/invalid API key or an
     overloaded API apart from a failure specific to this episode.
     """
-    formatted = build_transcript_for_claude(
+    formatted = build_transcript_for_llm(
         transcript_text, segments or [], words,
     )
     context = ""
@@ -212,76 +220,60 @@ def detect_ads(
         context += "\n"
     full_prompt = f"{prompt}\n\n{context}TRANSCRIPT:\n{formatted}"
 
-    cmd = [
-        "claude",
-        "-p",
-        "--model", model,
-        "--output-format", "json",
-        "--json-schema", AD_SEGMENTS_SCHEMA,
-        "--effort", effort,
-    ]
+    api_key = api_key or resolve_api_key()
+    if not api_key:
+        raise LLMAuthError(
+            "No Gemini API key: set llm.gemini_api_key in config.yaml or the GEMINI_API_KEY environment variable"
+        )
 
-    logger.info("Running Claude CLI for ad detection (model=%s, effort=%s, prompt_len=%d)",
-                model, effort, len(full_prompt))
+    from google.genai import types
 
-    # Hand the CLI a real file on stdin, not a pipe.  The CLI guards stdin with
-    # a hard 3 s timer that starts when it begins reading; feeding it through a
-    # pipe (input=) makes that a race against Python's writer thread being
-    # scheduled to fill the pipe — which loses under concurrency + CUDA Whisper
-    # load, especially for 100 KB+ prompts that overflow the OS pipe buffer and
-    # block the writer mid-send.  A file's bytes are available immediately, so
-    # the CLI's first read always beats the timer.  Transcripts are also far
-    # past the Windows 32 KB argv limit, which rules out a prompt argument.
-    fd, prompt_path = tempfile.mkstemp(prefix="siphon-claude-", suffix=".txt")
+    gen_config: dict[str, Any] = {
+        "response_mime_type": "application/json",
+        "response_json_schema": AD_SEGMENTS_SCHEMA,
+    }
+    if thinking_level:
+        gen_config["thinking_config"] = types.ThinkingConfig(thinking_level=thinking_level)
+
+    logger.info("Calling Gemini for ad detection (model=%s, thinking=%s, prompt_len=%d)",
+                model, thinking_level or "default", len(full_prompt))
+
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(full_prompt)
+        client = _make_client(api_key)
+        response = client.models.generate_content(
+            model=model,
+            contents=full_prompt,
+            config=types.GenerateContentConfig(**gen_config),
+        )
+    except LLMError:
+        raise
+    except Exception as exc:
+        err = _error_from_exception(exc)
+        logger.error("Gemini request failed (%s): %s", type(err).__name__, err)
+        raise err from exc
 
-        result = None
-        for attempt in (1, 2):
-            with open(prompt_path, "r", encoding="utf-8") as stdin_f:
-                result = subprocess.run(
-                    cmd,
-                    stdin=stdin_f,
-                    capture_output=True,
-                    text=True,
-                    timeout=CLI_TIMEOUT_SECONDS,
-                    creationflags=_cli_creationflags(),
-                )
-            if result.returncode == 0:
-                break
-            reason = cli_failure_reason(result)
-            if attempt == 1 and _STDIN_RACE_MARKER in reason.lower():
-                # A file on stdin should never trip the CLI's 3 s guard; keep one
-                # retry as a cheap safety net for any residual startup hiccup.
-                logger.warning("Claude CLI missed its stdin window, retrying once: %s", reason[:160])
-                time.sleep(2)
-                continue
-            err_cls = classify_cli_failure(reason)
-            logger.error("Claude CLI failed (rc=%d, %s): %s", result.returncode, err_cls.__name__, reason[:500])
-            raise err_cls(f"Claude CLI failed (exit code {result.returncode}): {reason[:300]}")
-    finally:
+    text = getattr(response, "text", None)
+    if not text:
+        finish = None
         try:
-            os.remove(prompt_path)
-        except OSError:
+            finish = response.candidates[0].finish_reason
+        except (AttributeError, IndexError, TypeError):
             pass
+        block = getattr(getattr(response, "prompt_feedback", None), "block_reason", None)
+        logger.error("Gemini returned no text (finish_reason=%s, block_reason=%s)", finish, block)
+        raise LLMError(f"Gemini returned no output (finish_reason={finish}, block_reason={block})")
 
-    # Parse the JSON output — claude --output-format json wraps in a result envelope
     try:
-        output = json.loads(result.stdout)
+        output = json.loads(text)
     except json.JSONDecodeError as e:
-        logger.error("Claude CLI output is not valid JSON: %s", result.stdout[:500])
-        raise ClaudeCLIError(f"Claude CLI output is not valid JSON: {e}") from e
+        logger.error("Gemini output is not valid JSON: %s", text[:500])
+        raise LLMError(f"Gemini output is not valid JSON: {e}") from e
 
-    # Extract structured_output from the envelope
-    if "structured_output" in output:
-        return output["structured_output"]
+    if isinstance(output, dict) and isinstance(output.get("segments"), list):
+        return {"segments": output["segments"]}
 
-    # If the output is already the segments dict
-    if "segments" in output:
-        return output
-
-    logger.warning("Unexpected Claude CLI output structure: %s", list(output.keys()))
+    logger.warning("Unexpected Gemini output structure: %s",
+                   list(output.keys()) if isinstance(output, dict) else type(output).__name__)
     return {"segments": []}
 
 

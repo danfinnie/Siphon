@@ -119,7 +119,7 @@ class TestRunLLMTrim:
 
     @patch("siphon.llm_trim.detect_ads")
     @patch("siphon.llm_trim.transcribe")
-    def test_claude_error_handled(self, mock_transcribe, mock_detect):
+    def test_llm_error_handled(self, mock_transcribe, mock_detect):
         feed, llm = _make_feed()
         mock_transcribe.return_value = {
             "text": "Some transcript",
@@ -127,12 +127,12 @@ class TestRunLLMTrim:
             "language": "en",
             "duration": 300.0,
         }
-        mock_detect.side_effect = RuntimeError("Claude CLI failed")
+        mock_detect.side_effect = RuntimeError("Gemini CLI failed")
 
         result = run_llm_trim("/test.mp3", feed, llm)
 
         assert result["llm_trim_status"] == "error"
-        assert "Claude CLI failed" in result.get("error", "")
+        assert "Gemini CLI failed" in result.get("error", "")
 
     @patch("siphon.llm_trim.cut_segments")
     @patch("siphon.llm_trim.detect_ads")

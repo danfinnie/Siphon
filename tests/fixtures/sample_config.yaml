@@ -63,4 +63,4 @@ feeds:
     type: podcast
     mode: "audio"
     llm_trim: true
-    claude_prompt_extra: "Also remove Discord promotions."
+    prompt_extra: "Also remove Discord promotions."

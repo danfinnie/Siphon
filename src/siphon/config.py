@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal, Optional, Union
 
 import yaml
-from pydantic import BaseModel, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 # Quality type: an integer (e.g. 1080, 1440) or the literal "max"
 Quality = Union[int, Literal["max"]]
@@ -120,13 +120,16 @@ class LLMConfig(BaseModel):
     whisper_workers: int = 1
     whisper_word_timestamps: bool = True
     word_timestamps_max_minutes: int = 45
-    claude_model: str = "claude-sonnet-4-6"
-    claude_effort: str = "medium"
+    gemini_model: str = "gemini-2.5-flash"
+    # Falls back to the GEMINI_API_KEY / GOOGLE_API_KEY environment variable.
+    gemini_api_key: Optional[str] = None
+    # Gemini 3+ thinking depth ("low" | "high"); None uses the model default.
+    gemini_thinking_level: Optional[str] = None
     default_ad_prompt: str = DEFAULT_AD_PROMPT
     confidence_threshold: float = 0.75
     min_segment_duration: int = 7
     max_segment_duration: int = 300
-    claude_concurrency: int = 3
+    llm_concurrency: int = Field(3, validation_alias=AliasChoices("llm_concurrency", "claude_concurrency"))
 
 
 class FeedDefaults(BaseModel):
@@ -186,8 +189,11 @@ class FeedConfig(BaseModel):
     llm_trim: Optional[bool] = None
 
     # Per-feed prompt customization (not in FeedDefaults)
-    claude_prompt_extra: Optional[str] = None
-    claude_prompt_override: Optional[str] = None
+    # (the claude_* spellings are still accepted from older config files)
+    prompt_extra: Optional[str] = Field(
+        None, validation_alias=AliasChoices("prompt_extra", "claude_prompt_extra"))
+    prompt_override: Optional[str] = Field(
+        None, validation_alias=AliasChoices("prompt_override", "claude_prompt_override"))
 
     # Display name for RSS/UI (not in FeedDefaults)
     display_name: Optional[str] = None
@@ -228,8 +234,8 @@ class ResolvedFeed(BaseModel):
     llm_trim: bool
 
     # Per-feed prompt customization (no default fallback)
-    claude_prompt_extra: str | None = None
-    claude_prompt_override: str | None = None
+    prompt_extra: str | None = None
+    prompt_override: str | None = None
 
     # Display name for RSS/UI (no default fallback)
     display_name: str | None = None
@@ -265,8 +271,8 @@ def resolve_feed(feed: FeedConfig, defaults: FeedDefaults) -> ResolvedFeed:
         else:
             merged[field_name] = getattr(defaults, field_name)
     # Per-feed-only fields (not in FeedDefaults)
-    merged["claude_prompt_extra"] = feed.claude_prompt_extra
-    merged["claude_prompt_override"] = feed.claude_prompt_override
+    merged["prompt_extra"] = feed.prompt_extra
+    merged["prompt_override"] = feed.prompt_override
     merged["display_name"] = feed.display_name
     merged["pc_url"] = feed.pc_url
     return ResolvedFeed(**merged)

@@ -85,12 +85,12 @@
       <input type="text" name="title_exclude" placeholder="live, #shorts, community" style="width:100%;" value="{{ prefill.title_exclude or '' }}">
     </div>
     <div class="form-group">
-      <label>Claude Prompt Extra</label>
-      <textarea name="claude_prompt_extra" rows="2" placeholder="Additional instructions for ad detection...">{{ prefill.claude_prompt_extra or '' }}</textarea>
+      <label>Prompt Extra</label>
+      <textarea name="prompt_extra" rows="2" placeholder="Additional instructions for ad detection...">{{ prefill.prompt_extra or '' }}</textarea>
     </div>
     <div class="form-group">
-      <label>Claude Prompt Override</label>
-      <textarea name="claude_prompt_override" rows="2" placeholder="Complete replacement for the default ad detection prompt...">{{ prefill.claude_prompt_override or '' }}</textarea>
+      <label>Prompt Override</label>
+      <textarea name="prompt_override" rows="2" placeholder="Complete replacement for the default ad detection prompt...">{{ prefill.prompt_override or '' }}</textarea>
     </div>
     <button type="submit">Add Feed</button>
   </form>

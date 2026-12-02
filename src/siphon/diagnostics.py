@@ -4,7 +4,7 @@ This module exists to hunt a slow-burn degradation: after several days of
 uptime, every episode starts getting marked "LLM skipped" until the process is
 restarted. A restart clearing it points at an exhausted process-level resource.
 The leading suspects are GPU VRAM exhaustion in the Whisper worker and OS
-handle/thread leaks from subprocess churn (Claude CLI + ffmpeg).
+handle/thread leaks from subprocess churn (ffmpeg).
 
 Everything here is always-on for now so we can catch the next occurrence in the
 wild. It is intentionally cheap and fully best-effort — a missing optional

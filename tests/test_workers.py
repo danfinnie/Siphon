@@ -1,4 +1,4 @@
-"""Tests for the split pipeline workers: Whisper, Claude, and interrupt recovery."""
+"""Tests for the split pipeline workers: Whisper, Gemini, and interrupt recovery."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from siphon.config import (
 from siphon.db import Database
 from siphon.pipeline import (
     _transcript_path,
-    process_claude,
+    process_llm,
     process_downloads,
     process_whisper,
     recover_interrupted,
@@ -86,7 +86,7 @@ def config(download_dir):
         llm=LLMConfig(
             whisper_model="base",
             whisper_device="cpu",
-            claude_concurrency=3,
+            llm_concurrency=3,
         ),
         feeds=[
             FeedConfig(name="test-feed", url="https://www.youtube.com/@TestChannel"),
@@ -305,17 +305,17 @@ class TestWhisperWorker:
 
 
 # ------------------------------------------------------------------ #
-# Claude worker
+# Gemini worker
 # ------------------------------------------------------------------ #
 
 
-class TestClaudeWorker:
+class TestLLMWorker:
     @patch("siphon.cutter.cut_segments")
     @patch("siphon.ad_detect.detect_ads")
-    async def test_claude_processes_episode(
+    async def test_llm_processes_episode(
         self, mock_detect, mock_cut, config, db, download_dir
     ):
-        """Claude worker should detect ads, cut, and set done."""
+        """Gemini worker should detect ads, cut, and set done."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         _create_transcript(download_dir, "llm-feed", "vid001")
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
@@ -327,7 +327,7 @@ class TestClaudeWorker:
             ]
         }
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "done"
@@ -340,8 +340,8 @@ class TestClaudeWorker:
         assert not os.path.exists(transcript_file)
 
     @patch("siphon.ad_detect.detect_ads")
-    async def test_claude_no_ads_detected(self, mock_detect, config, db, download_dir):
-        """Claude worker with no ads should still set done."""
+    async def test_llm_no_ads_detected(self, mock_detect, config, db, download_dir):
+        """Gemini worker with no ads should still set done."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         _create_transcript(download_dir, "llm-feed", "vid001")
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
@@ -349,32 +349,32 @@ class TestClaudeWorker:
 
         mock_detect.return_value = {"segments": []}
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "done"
         assert ep["llm_trim_status"] == "done"
         assert ep["llm_cuts_applied"] == 0
 
-    async def test_claude_missing_transcript_resets(self, config, db, download_dir):
-        """Claude worker with missing transcript should reset to pending_whisper."""
+    async def test_llm_missing_transcript_resets(self, config, db, download_dir):
+        """Gemini worker with missing transcript should reset to pending_whisper."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
         db.update_episode_status("vid001", "llm-feed", "pending_claude", file_path=path)
         # No transcript file created
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "pending_whisper"
 
-    async def test_claude_no_episodes_is_noop(self, config, db, download_dir):
-        """Claude worker with no pending episodes should not crash."""
-        await process_claude(config, db)  # Should not raise
+    async def test_llm_no_episodes_is_noop(self, config, db, download_dir):
+        """Gemini worker with no pending episodes should not crash."""
+        await process_llm(config, db)  # Should not raise
 
     @patch("siphon.ad_detect.detect_ads")
-    async def test_claude_empty_transcript_sets_done(self, mock_detect, config, db, download_dir):
-        """Claude worker with empty transcript should skip detection and set done."""
+    async def test_llm_empty_transcript_sets_done(self, mock_detect, config, db, download_dir):
+        """Gemini worker with empty transcript should skip detection and set done."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         _create_transcript(download_dir, "llm-feed", "vid001", transcript={
             "text": "",
@@ -386,7 +386,7 @@ class TestClaudeWorker:
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
         db.update_episode_status("vid001", "llm-feed", "pending_claude", file_path=path)
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "done"
@@ -395,24 +395,24 @@ class TestClaudeWorker:
         mock_detect.assert_not_called()
 
     @patch("siphon.ad_detect.detect_ads")
-    async def test_claude_error_retries(self, mock_detect, config, db, download_dir):
-        """Claude error should increment retry count and leave as pending_claude."""
+    async def test_llm_error_retries(self, mock_detect, config, db, download_dir):
+        """Gemini error should increment retry count and leave as pending_claude."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         _create_transcript(download_dir, "llm-feed", "vid001")
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
         db.update_episode_status("vid001", "llm-feed", "pending_claude", file_path=path)
 
-        mock_detect.side_effect = RuntimeError("Claude failed")
+        mock_detect.side_effect = RuntimeError("Gemini failed")
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "pending_claude"
         assert ep["llm_retry_count"] == 1
 
     @patch("siphon.ad_detect.detect_ads")
-    async def test_claude_gives_up_after_max_retries(self, mock_detect, config, db, download_dir):
-        """Claude should give up after 3 retries and set done/skipped."""
+    async def test_llm_gives_up_after_max_retries(self, mock_detect, config, db, download_dir):
+        """Gemini should give up after 3 retries and set done/skipped."""
         path = _create_media_file(download_dir, "llm-feed", "vid001")
         _create_transcript(download_dir, "llm-feed", "vid001")
         db.insert_episode(video_id="vid001", feed_name="llm-feed", title="Ep 1", status="pending_claude")
@@ -421,9 +421,9 @@ class TestClaudeWorker:
             file_path=path, llm_retry_count=2,
         )
 
-        mock_detect.side_effect = RuntimeError("Claude failed")
+        mock_detect.side_effect = RuntimeError("Gemini failed")
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "done"
@@ -432,20 +432,20 @@ class TestClaudeWorker:
 
 
 # ------------------------------------------------------------------ #
-# Claude back-off on systemic failures
+# Gemini back-off on systemic failures
 # ------------------------------------------------------------------ #
 
 
-class TestClaudeBackoff:
+class TestLLMBackoff:
     @pytest.fixture(autouse=True)
     def _clean_state(self):
         from siphon.activity import clear_alert
-        from siphon.pipeline import reset_claude_backoff
-        reset_claude_backoff()
-        clear_alert("claude_auth")
+        from siphon.pipeline import reset_llm_backoff
+        reset_llm_backoff()
+        clear_alert("llm_auth")
         yield
-        reset_claude_backoff()
-        clear_alert("claude_auth")
+        reset_llm_backoff()
+        clear_alert("llm_auth")
 
     def _queue_episode(self, db, download_dir, video_id="vid001"):
         path = _create_media_file(download_dir, "llm-feed", video_id)
@@ -458,24 +458,24 @@ class TestClaudeBackoff:
         self, mock_detect, config, db, download_dir
     ):
         from siphon.activity import get_alerts
-        from siphon.ad_detect import ClaudeAuthError
-        from siphon.pipeline import claude_cooldown_remaining
+        from siphon.ad_detect import LLMAuthError
+        from siphon.pipeline import llm_cooldown_remaining
 
         self._queue_episode(db, download_dir)
-        mock_detect.side_effect = ClaudeAuthError(
-            "Claude CLI failed (exit code 1): Failed to authenticate: OAuth session expired"
+        mock_detect.side_effect = LLMAuthError(
+            "Gemini API error 400: API key not valid"
         )
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "pending_claude"
         assert ep["llm_retry_count"] == 0
-        assert claude_cooldown_remaining() > 0
-        assert "claude_auth" in get_alerts()
+        assert llm_cooldown_remaining() > 0
+        assert "llm_auth" in get_alerts()
 
         # Cooldown active: the next tick must not touch the CLI at all
-        await process_claude(config, db)
+        await process_llm(config, db)
         assert mock_detect.call_count == 1
 
     @patch("siphon.ad_detect.detect_ads")
@@ -483,69 +483,69 @@ class TestClaudeBackoff:
         self, mock_detect, config, db, download_dir
     ):
         from siphon.activity import get_alerts
-        from siphon.ad_detect import ClaudeTransientError
-        from siphon.pipeline import CLAUDE_TRANSIENT_BACKOFF_SECONDS, claude_cooldown_remaining
+        from siphon.ad_detect import LLMTransientError
+        from siphon.pipeline import LLM_TRANSIENT_BACKOFF_SECONDS, llm_cooldown_remaining
 
         self._queue_episode(db, download_dir)
-        mock_detect.side_effect = ClaudeTransientError(
-            "Claude CLI failed (exit code 1): API Error: 529 Overloaded"
+        mock_detect.side_effect = LLMTransientError(
+            "Gemini API error 503: The model is overloaded"
         )
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "pending_claude"
         assert ep["llm_retry_count"] == 0
-        assert 0 < claude_cooldown_remaining() <= CLAUDE_TRANSIENT_BACKOFF_SECONDS[0]
-        assert "claude_auth" not in get_alerts()
+        assert 0 < llm_cooldown_remaining() <= LLM_TRANSIENT_BACKOFF_SECONDS[0]
+        assert "llm_auth" not in get_alerts()
 
     @patch("siphon.ad_detect.detect_ads")
     async def test_concurrent_transient_failures_count_as_one_incident(
         self, mock_detect, config, db, download_dir
     ):
-        from siphon.ad_detect import ClaudeTransientError
-        from siphon.pipeline import CLAUDE_TRANSIENT_BACKOFF_SECONDS, claude_cooldown_remaining
+        from siphon.ad_detect import LLMTransientError
+        from siphon.pipeline import LLM_TRANSIENT_BACKOFF_SECONDS, llm_cooldown_remaining
 
         for vid in ("vid001", "vid002", "vid003"):
             self._queue_episode(db, download_dir, vid)
-        mock_detect.side_effect = ClaudeTransientError("API Error: 529 Overloaded")
+        mock_detect.side_effect = LLMTransientError("API Error: 529 Overloaded")
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         # Three failures in one batch stay on the first backoff step
-        assert claude_cooldown_remaining() <= CLAUDE_TRANSIENT_BACKOFF_SECONDS[0]
+        assert llm_cooldown_remaining() <= LLM_TRANSIENT_BACKOFF_SECONDS[0]
         for vid in ("vid001", "vid002", "vid003"):
             assert db.get_episode(vid, "llm-feed")["llm_retry_count"] == 0
 
     @patch("siphon.ad_detect.detect_ads")
     async def test_success_clears_alert_and_cooldown(self, mock_detect, config, db, download_dir):
         from siphon.activity import get_alerts, set_alert
-        from siphon.pipeline import claude_cooldown_remaining
+        from siphon.pipeline import llm_cooldown_remaining
 
         self._queue_episode(db, download_dir)
-        set_alert("claude_auth", "Claude CLI is logged out")
+        set_alert("llm_auth", "Gemini API key is missing or invalid")
         mock_detect.return_value = {"segments": []}
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         assert db.get_episode("vid001", "llm-feed")["status"] == "done"
-        assert "claude_auth" not in get_alerts()
-        assert claude_cooldown_remaining() == 0
+        assert "llm_auth" not in get_alerts()
+        assert llm_cooldown_remaining() == 0
 
     @patch("siphon.ad_detect.detect_ads")
     async def test_plain_error_still_counts_as_strike(self, mock_detect, config, db, download_dir):
-        from siphon.ad_detect import ClaudeCLIError
-        from siphon.pipeline import claude_cooldown_remaining
+        from siphon.ad_detect import LLMError
+        from siphon.pipeline import llm_cooldown_remaining
 
         self._queue_episode(db, download_dir)
-        mock_detect.side_effect = ClaudeCLIError("Claude CLI failed (exit code 1): Error: model not found")
+        mock_detect.side_effect = LLMError("Gemini API error 404: model not found")
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         ep = db.get_episode("vid001", "llm-feed")
         assert ep["status"] == "pending_claude"
         assert ep["llm_retry_count"] == 1
-        assert claude_cooldown_remaining() == 0
+        assert llm_cooldown_remaining() == 0
 
 
 class TestAlerts:
@@ -593,8 +593,8 @@ class TestPauseSystem:
         # Clean up
         resume()
 
-    async def test_claude_respects_pause(self, config, db, download_dir):
-        """Claude worker should skip processing when paused."""
+    async def test_llm_respects_pause(self, config, db, download_dir):
+        """Gemini worker should skip processing when paused."""
         from siphon.activity import check_paused, request_pause, resume
 
         path = _create_media_file(download_dir, "llm-feed", "vid001")
@@ -606,7 +606,7 @@ class TestPauseSystem:
         request_pause()
         check_paused()
 
-        await process_claude(config, db)
+        await process_llm(config, db)
 
         # Episode should NOT have been processed
         ep = db.get_episode("vid001", "llm-feed")

@@ -546,7 +546,6 @@ class TestMaxAgeDays:
             resolved = self._resolve(FeedDefaults(max_age_days=4), max_age_days=1)
         assert resolved.date_cutoff == "20261009"
 
-
     def test_must_be_positive(self):
         with pytest.raises(ValueError):
             FeedDefaults(max_age_days=0)

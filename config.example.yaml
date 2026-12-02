@@ -4,6 +4,8 @@ server:
   base_url: "http://mypc.tailnet-name.ts.net:8585"   # Tailnet address podcast apps use
   # media_base_url: ""   # optional separate base for media enclosures (defaults to base_url)
 
+# RSS feeds and the API require these credentials. Remove the whole auth
+# section to serve feeds without a password.
 auth:
   username: "siphon"
   password: "a-strong-password-here"

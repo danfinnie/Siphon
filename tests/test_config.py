@@ -330,16 +330,15 @@ class TestValidation:
         with pytest.raises(Exception):
             load_config(str(p))
 
-    def test_missing_auth(self, tmp_path):
+    def test_missing_auth_is_allowed(self, tmp_path):
         data = {
             "server": {"host": "0.0.0.0", "port": 8080, "base_url": "http://x"},
-            "storage": {"download_dir": ".", "database": "db"}, "youtube": {"api_key": "test"}, "youtube": {"api_key": "test"},
+            "storage": {"download_dir": ".", "database": "db"}, "youtube": {"api_key": "test"},
             "feeds": [{"name": "f", "url": "http://x"}],
         }
-        p = tmp_path / "bad.yaml"
+        p = tmp_path / "noauth.yaml"
         p.write_text(yaml.dump(data))
-        with pytest.raises(Exception):
-            load_config(str(p))
+        assert load_config(str(p)).auth is None
 
     def test_missing_storage(self, tmp_path):
         data = {

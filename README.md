@@ -93,7 +93,7 @@ mkdir /path/to/siphon-data
 cp config.example.yaml /path/to/siphon-data/config.yaml
 ```
 
-Edit the config with your Tailscale hostname, auth credentials, YouTube API key, and feed list.
+Edit the config with your Tailscale hostname, auth credentials (optional), YouTube API key, and feed list.
 
 ### Run
 
@@ -114,7 +114,7 @@ Use `--verbose` flag for console output. Use `--no-tray` to disable the system t
 
 ### Subscribing
 
-Set `server.base_url` to the server's Tailnet address (for example `http://mypc.tailnet-name.ts.net:8585`). RSS feeds are served with Basic Auth; media files are served to Tailnet and localhost clients only (no auth). Copy a feed's RSS URL from the web UI (it includes the auth credentials) and add it to a podcast app on a device that is on your Tailnet. The app has to fetch the feed itself, so podcast apps that fetch feeds through their own servers won't work.
+Set `server.base_url` to the server's Tailnet address (for example `http://mypc.tailnet-name.ts.net:8585`). RSS feeds are served with Basic Auth when the config has an `auth` section, and without a password when it doesn't; media files are served to Tailnet and localhost clients only (no auth). Copy a feed's RSS URL from the web UI (it includes the credentials when auth is on) and add it to a podcast app on a device that is on your Tailnet. The app has to fetch the feed itself, so podcast apps that fetch feeds through their own servers won't work.
 
 ### Tests
 
@@ -133,6 +133,7 @@ python -m pytest tests/
 | `youtube` | `country` | `US` | ISO country code for filtering region-blocked videos |
 | `server` | `timezone` | `America/Los_Angeles` | Timezone for activity log timestamps |
 | `server` | `base_url` | required | Tailnet URL used for feed links and the copied RSS URL |
+| `auth` | `username` / `password` | none | Basic Auth for RSS feeds and the API; leave the section out to serve feeds without a password |
 | `server` | `media_base_url` | `""` | Separate base URL for media enclosures (defaults to `base_url`) |
 | `schedule` | `check_interval_minutes` | `30` | How often to check for new episodes |
 | `schedule` | `youtube_max_downloads_per_hour` | `10` | YouTube download rate limit |

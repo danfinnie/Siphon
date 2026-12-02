@@ -80,6 +80,39 @@ class TestAuth:
         assert resp.status_code == 200
 
 
+class TestNoAuthConfigured:
+    """With no auth section in the config, feeds and the API are open."""
+
+    @pytest.fixture
+    async def open_client(self, config):
+        config.auth = None
+        with patch.dict("sys.modules", {"apscheduler": None, "apscheduler.schedulers": None, "apscheduler.schedulers.asyncio": None}):
+            app = create_app(config)
+            async with app.router.lifespan_context(app):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                    yield c
+
+    async def test_feed_without_credentials(self, open_client):
+        resp = await open_client.get("/feed/test-feed")
+        assert resp.status_code == 200
+        assert "<?xml" in resp.text
+
+    async def test_api_without_credentials(self, open_client):
+        resp = await open_client.get("/health")
+        assert resp.status_code == 200
+
+    async def test_any_credentials_accepted(self, open_client, bad_auth_headers):
+        resp = await open_client.get("/health", headers=bad_auth_headers)
+        assert resp.status_code == 200
+
+    async def test_rss_button_copies_plain_url(self, open_client):
+        resp = await open_client.get("/ui/feeds")
+        assert resp.status_code == 200
+        assert "'https://test.example.com/feed/'" in resp.text
+        assert "@test.example.com" not in resp.text
+
+
 class TestHealth:
     async def test_health_returns_json(self, client, auth_headers):
         resp = await client.get("/health", headers=auth_headers)

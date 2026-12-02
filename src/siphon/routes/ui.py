@@ -60,6 +60,15 @@ def _redirect(request: Request, url: str):
     return RedirectResponse(url, status_code=303)
 
 
+def _rss_base_url(config) -> str:
+    """Base URL the RSS button copies: credentials embedded when auth is on."""
+    from urllib.parse import urlparse
+    parsed = urlparse(config.server.base_url)
+    if config.auth is None:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return f"{parsed.scheme}://{config.auth.username}:{config.auth.password}@{parsed.netloc}"
+
+
 def _render_feed_card(request: Request, feed_name: str):
     """Render a single feed card partial for htmx swap."""
     config = request.app.state.config
@@ -68,9 +77,7 @@ def _render_feed_card(request: Request, feed_name: str):
     if feed is None:
         return HTMLResponse("")
 
-    from urllib.parse import urlparse
-    parsed = urlparse(config.server.base_url)
-    auth_base_url = f"{parsed.scheme}://{config.auth.username}:{config.auth.password}@{parsed.netloc}"
+    auth_base_url = _rss_base_url(config)
 
     tmpl = templates.env.get_template("_feed_card.html")
     html = tmpl.render(feed=feed, auth_base_url=auth_base_url)
@@ -526,9 +533,7 @@ async def feeds_page(request: Request):
 
     feeds = _get_feed_display(request)
 
-    from urllib.parse import urlparse
-    parsed = urlparse(config.server.base_url)
-    auth_base_url = f"{parsed.scheme}://{config.auth.username}:{config.auth.password}@{parsed.netloc}"
+    auth_base_url = _rss_base_url(config)
 
     search_query = request.query_params.get("q", "")
 

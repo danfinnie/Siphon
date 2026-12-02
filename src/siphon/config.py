@@ -281,7 +281,7 @@ class ResolvedFeed(BaseModel):
 
 class SiphonConfig(BaseModel):
     server: ServerConfig
-    auth: AuthConfig
+    auth: Optional[AuthConfig] = None  # None: feeds and API need no password
     storage: StorageConfig
     youtube: YouTubeConfig
     schedule: ScheduleConfig = ScheduleConfig()

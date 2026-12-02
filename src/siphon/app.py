@@ -14,12 +14,23 @@ from siphon.config import SiphonConfig
 from siphon.db import Database
 
 logger = logging.getLogger(__name__)
-security = HTTPBasic()
+security = HTTPBasic(auto_error=False)
 
 
 def verify_credentials(config: SiphonConfig):
-    """Return a FastAPI dependency that checks HTTP Basic credentials."""
-    def _check(credentials: HTTPBasicCredentials = Depends(security)):
+    """Return a FastAPI dependency that checks HTTP Basic credentials.
+
+    With no ``auth`` section in the config, every request is let through.
+    """
+    def _check(credentials: HTTPBasicCredentials | None = Depends(security)):
+        if config.auth is None:
+            return None
+        if credentials is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Not authenticated",
+                headers={"WWW-Authenticate": "Basic"},
+            )
         correct_user = secrets.compare_digest(credentials.username, config.auth.username)
         correct_pass = secrets.compare_digest(credentials.password, config.auth.password)
         if not (correct_user and correct_pass):

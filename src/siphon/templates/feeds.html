@@ -39,12 +39,32 @@ function toggleEdit(name) {
 }
 function copyRSS(name) {
   var url = '{{ auth_base_url }}/feed/' + name;
-  navigator.clipboard.writeText(url).then(function() {
-    var btn = event.target;
-    var orig = btn.textContent;
+  var btn = event && event.target && event.target.closest ? event.target.closest('button') : null;
+  function done() {
+    if (!btn) return;
+    var orig = btn.innerHTML;
     btn.textContent = 'Copied!';
-    setTimeout(function() { btn.textContent = orig; }, 1500);
-  });
+    setTimeout(function() { btn.innerHTML = orig; }, 1500);
+  }
+  /* navigator.clipboard only exists on https or localhost, so a phone reaching
+     Siphon over plain http on the Tailnet falls back to a selected text field. */
+  function fallback() {
+    var ta = document.createElement('textarea');
+    ta.value = url;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, url.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta);
+    if (ok) done(); else window.prompt('Copy this RSS URL:', url);
+  }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(url).then(done, fallback);
+  } else {
+    fallback();
+  }
 }
 
 var currentSort = null;

@@ -284,3 +284,25 @@ class TestOpenToEveryClient:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as remote:
             for url in ("/ui/episodes", "/ui/episode?feed=show&id=ep1"):
                 assert (await remote.get(url)).status_code == 200, url
+
+
+class TestMobileLayout:
+    """The UI is one responsive codebase: phones get the same pages, laid out by CSS."""
+
+    async def test_pages_set_a_mobile_viewport(self, client):
+        for path in ("/ui/", "/ui/feeds", "/ui/episodes", "/ui/add", "/ui/import", "/ui/activity-log"):
+            text = (await client.get(path)).text
+            assert 'name="viewport" content="width=device-width' in text, path
+
+    async def test_nav_links_are_grouped_for_the_phone_strip(self, client):
+        text = (await client.get("/ui/feeds")).text
+        assert 'class="nav-links"' in text
+        assert "@media (max-width: 700px)" in text
+
+    async def test_episode_tables_stack_into_cards(self, app, config, client):
+        seed(app, config)
+        listing = (await client.get("/ui/episodes")).text
+        assert 'class="stack-table' in listing and 'data-label="Feed"' in listing
+        page = (await client.get("/ui/episode", params={"feed": "show", "id": "ep1"})).text
+        assert page.count('class="stack-table"') == 2          # cuts and flagged-but-not-cut
+        assert 'data-label="Confidence"' in page

@@ -303,7 +303,7 @@ Episodes only appear in RSS after the full pipeline completes. Feeds without LLM
 
 1. **Whisper** transcribes the audio with word-level timestamps (CUDA: ~30s, CPU: ~5min per episode)
 2. Gemini receives a dual-format transcript:
-   - **Segments** (coarse, for understanding context): `[0:00-0:45] Welcome to the show...`
+   - **Segments** (coarse, for understanding context, times in seconds): `[0.0-45.0] Welcome to the show...`
    - **Word timestamps** (precise, for cut points): `0.00 Welcome  0.31 to  0.45 the...`
 3. Gemini identifies ad segments with start/end times and confidence scores
 4. Segments above the confidence threshold are cut via ffmpeg stream copy

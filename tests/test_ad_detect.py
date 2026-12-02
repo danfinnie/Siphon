@@ -1,20 +1,24 @@
-"""Tests for siphon.ad_detect — Claude CLI ad detection."""
+"""Tests for siphon.ad_detect — Gemini API ad detection."""
 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
+
+import httpx
+from google.genai import errors as genai_errors
 
 import pytest
 
 from siphon import ad_detect
 from siphon.ad_detect import (
-    ClaudeAuthError,
-    ClaudeCLIError,
-    ClaudeTransientError,
-    classify_cli_failure,
-    cli_failure_reason,
+    LLMAuthError,
+    LLMError,
+    LLMTransientError,
+    classify_failure,
     detect_ads,
+    resolve_api_key,
     filter_segments,
     resolve_prompt,
 )
@@ -37,7 +41,7 @@ class TestResolvePrompt:
     def test_prompt_extra_appended(self):
         llm = LLMConfig()
         defaults = FeedDefaults()
-        feed_cfg = FeedConfig(name="f", url="http://x", claude_prompt_extra="Also remove Discord promos.")
+        feed_cfg = FeedConfig(name="f", url="http://x", prompt_extra="Also remove Discord promos.")
         feed = resolve_feed(feed_cfg, defaults)
         prompt = resolve_prompt(feed, llm)
         assert "Discord promos" in prompt
@@ -46,7 +50,7 @@ class TestResolvePrompt:
     def test_prompt_override_replaces(self):
         llm = LLMConfig()
         defaults = FeedDefaults()
-        feed_cfg = FeedConfig(name="f", url="http://x", claude_prompt_override="Only remove sponsor reads.")
+        feed_cfg = FeedConfig(name="f", url="http://x", prompt_override="Only remove sponsor reads.")
         feed = resolve_feed(feed_cfg, defaults)
         prompt = resolve_prompt(feed, llm)
         assert prompt == "Only remove sponsor reads."
@@ -107,225 +111,174 @@ class TestFilterSegments:
 
 
 # ------------------------------------------------------------------ #
-# detect_ads (mocked CLI)
+# detect_ads (mocked Gemini client)
 # ------------------------------------------------------------------ #
 
-class TestDetectAds:
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_parses_structured_output(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({
-                "structured_output": {
-                    "segments": [
-                        {"start": 10.0, "end": 45.0, "label": "sponsor", "confidence": 0.9}
-                    ]
-                }
-            }),
-            stderr="",
-        )
+def _response(text, finish_reason="STOP"):
+    return SimpleNamespace(
+        text=text,
+        candidates=[SimpleNamespace(finish_reason=finish_reason)],
+        prompt_feedback=None,
+    )
 
-        result = detect_ads("some transcript", "detect ads prompt")
+
+@pytest.fixture
+def client():
+    """Patch the Gemini client factory; yields the mock client."""
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = _response(json.dumps({"segments": []}))
+    with patch("siphon.ad_detect._make_client", return_value=mock_client) as factory:
+        mock_client.factory = factory
+        yield mock_client
+
+
+class TestDetectAds:
+    def test_parses_structured_output(self, client):
+        client.models.generate_content.return_value = _response(json.dumps({
+            "segments": [{"start": 10.0, "end": 45.0, "label": "sponsor", "confidence": 0.9}]
+        }))
+        result = detect_ads("some transcript", "detect ads prompt", api_key="k")
         assert len(result["segments"]) == 1
         assert result["segments"][0]["label"] == "sponsor"
 
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_handles_direct_output(self, mock_run):
-        """If CLI returns the segments dict directly (no envelope)."""
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({
-                "segments": [
-                    {"start": 5.0, "end": 35.0, "label": "ad", "confidence": 0.8}
-                ]
-            }),
-            stderr="",
-        )
+    def test_empty_result(self, client):
+        assert detect_ads("transcript", "prompt", api_key="k") == {"segments": []}
 
-        result = detect_ads("some transcript", "detect ads prompt")
-        assert len(result["segments"]) == 1
+    def test_unexpected_structure_returns_no_segments(self, client):
+        client.models.generate_content.return_value = _response(json.dumps({"ads": []}))
+        assert detect_ads("transcript", "prompt", api_key="k") == {"segments": []}
 
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_cli_failure_raises(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=1,
-            stdout="",
-            stderr="Error: model not found",
-        )
+    def test_bad_json_raises(self, client):
+        client.models.generate_content.return_value = _response("not json")
+        with pytest.raises(LLMError, match="not valid JSON"):
+            detect_ads("transcript", "prompt", api_key="k")
 
-        with pytest.raises(RuntimeError, match="exit code 1"):
+    def test_no_text_raises_strike_error(self, client):
+        client.models.generate_content.return_value = _response(None, finish_reason="SAFETY")
+        with pytest.raises(LLMError, match="SAFETY") as excinfo:
+            detect_ads("transcript", "prompt", api_key="k")
+        assert type(excinfo.value) is LLMError
+
+    def test_sends_prompt_model_schema_and_key(self, client):
+        detect_ads("some transcript text", "detect ads prompt", model="gemini-test",
+                   title="Ep 1", feed_name="feed", api_key="secret")
+        client.factory.assert_called_once_with("secret")
+        kwargs = client.models.generate_content.call_args.kwargs
+        assert kwargs["model"] == "gemini-test"
+        assert "detect ads prompt" in kwargs["contents"]
+        assert "some transcript text" in kwargs["contents"]
+        assert "Title: Ep 1" in kwargs["contents"]
+        cfg = kwargs["config"]
+        assert cfg.response_mime_type == "application/json"
+        assert cfg.response_json_schema == ad_detect.AD_SEGMENTS_SCHEMA
+        assert cfg.thinking_config is None
+
+    def test_thinking_level_passed_when_set(self, client):
+        detect_ads("t", "p", thinking_level="low", api_key="k")
+        cfg = client.models.generate_content.call_args.kwargs["config"]
+        assert cfg.thinking_config.thinking_level.value.lower() == "low"
+
+
+class TestApiKey:
+    def test_config_key_wins(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "env")
+        assert resolve_api_key(LLMConfig(gemini_api_key="cfg")) == "cfg"
+
+    def test_env_fallback(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setenv("GOOGLE_API_KEY", "google")
+        assert resolve_api_key(LLMConfig()) == "google"
+
+    def test_missing_key_is_auth_error(self, monkeypatch, client):
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        with pytest.raises(LLMAuthError, match="No Gemini API key"):
             detect_ads("transcript", "prompt")
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_bad_json_raises(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="not json",
-            stderr="",
-        )
-
-        with pytest.raises(RuntimeError, match="not valid JSON"):
-            detect_ads("transcript", "prompt")
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_empty_result(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({"structured_output": {"segments": []}}),
-            stderr="",
-        )
-
-        result = detect_ads("transcript", "prompt")
-        assert result["segments"] == []
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_detect_ads_passes_model_and_effort(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=json.dumps({"structured_output": {"segments": []}}),
-            stderr="",
-        )
-
-        detect_ads("transcript", "prompt", model="claude-haiku-4-5-20251001", effort="low")
-
-        call_args = mock_run.call_args[0][0]
-        assert "--model" in call_args
-        model_idx = call_args.index("--model")
-        assert call_args[model_idx + 1] == "claude-haiku-4-5-20251001"
-        assert "--effort" in call_args
-        effort_idx = call_args.index("--effort")
-        assert call_args[effort_idx + 1] == "low"
+        client.models.generate_content.assert_not_called()
 
 
 # ------------------------------------------------------------------ #
 # Failure classification — auth / transient / other
 # ------------------------------------------------------------------ #
 
-def _cli_result(returncode=1, stdout="", stderr=""):
-    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
-def _error_envelope(text):
-    """What `claude -p --output-format json` prints on a failed run (stderr stays empty)."""
-    return json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": text})
+def _api_error(code, status, message):
+    cls = genai_errors.ServerError if code >= 500 else genai_errors.ClientError
+    return cls(code, {"error": {"code": code, "status": status, "message": message}})
 
 
 class TestFailureClassification:
-    def test_reason_prefers_stdout_result_over_empty_stderr(self):
-        r = _cli_result(
-            stdout=_error_envelope("Failed to authenticate: OAuth session expired and could not be refreshed"),
-            stderr="",
-        )
-        assert cli_failure_reason(r) == "Failed to authenticate: OAuth session expired and could not be refreshed"
-
-    def test_reason_falls_back_to_stderr_then_exit_code(self):
-        assert cli_failure_reason(_cli_result(stdout="", stderr="  Error: boom\n")) == "Error: boom"
-        assert cli_failure_reason(_cli_result(returncode=3)) == "exit code 3 with no output"
-
-    @pytest.mark.parametrize("text", [
-        "Failed to authenticate: OAuth session expired and could not be refreshed",
-        "Not logged in. Please run /login",
-        "API Error: 401 authentication_error",
+    @pytest.mark.parametrize("reason,code", [
+        ("API key not valid. Please pass a valid API key.", 400),
+        ("Permission denied", 403),
+        ("Request had invalid authentication credentials", 401),
+        ("API key expired. Please renew the API key.", None),
     ])
-    def test_auth_errors(self, text):
-        assert classify_cli_failure(text) is ClaudeAuthError
+    def test_auth_errors(self, reason, code):
+        assert classify_failure(reason, code) is LLMAuthError
 
-    @pytest.mark.parametrize("text", [
-        "API Error: 529 Overloaded. This is a server-side issue, usually temporary",
-        "Claude AI usage limit reached|1755990000",
-        "You've hit your limit. Your limit resets at 3pm",
-        "Warning: no stdin data received in 3s, proceeding without it. Error: Input must be provided",
-        "API Error: 503 Service Unavailable",
-        "fetch failed: ECONNRESET",
+    @pytest.mark.parametrize("reason,code", [
+        ("You exceeded your current quota", 429),
+        ("The model is overloaded. Please try again later.", 503),
+        ("Internal error encountered.", 500),
+        ("Deadline exceeded", 504),
+        ("RESOURCE_EXHAUSTED", None),
+        ("connection reset by peer", None),
     ])
-    def test_transient_errors(self, text):
-        assert classify_cli_failure(text) is ClaudeTransientError
+    def test_transient_errors(self, reason, code):
+        assert classify_failure(reason, code) is LLMTransientError
 
-    @pytest.mark.parametrize("text", [
-        "Error: model not found",
-        "Prompt is too long: 150000 tokens > 100000 maximum",  # '500' inside a number is not HTTP 500
-        "exit code 1 with no output",
+    @pytest.mark.parametrize("reason,code", [
+        ("models/gemini-nope is not found", 404),
+        ("The input token count (150000) exceeds the maximum", 400),  # '500' inside a number is not HTTP 500
+        ("Request contains an invalid argument.", 400),
     ])
-    def test_other_errors_count_as_strikes(self, text):
-        assert classify_cli_failure(text) is ClaudeCLIError
+    def test_other_errors_count_as_strikes(self, reason, code):
+        assert classify_failure(reason, code) is LLMError
 
 
 class TestDetectAdsFailureHandling:
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_auth_failure_raises_auth_error_with_real_reason(self, mock_run):
-        mock_run.return_value = _cli_result(
-            stdout=_error_envelope("Failed to authenticate: OAuth session expired and could not be refreshed"),
+    def test_invalid_key_raises_auth_error(self, client):
+        client.models.generate_content.side_effect = _api_error(
+            400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.")
+        with pytest.raises(LLMAuthError, match="API key not valid"):
+            detect_ads("transcript", "prompt", api_key="bad")
+
+    def test_overloaded_raises_transient_error(self, client):
+        client.models.generate_content.side_effect = _api_error(503, "UNAVAILABLE", "The model is overloaded.")
+        with pytest.raises(LLMTransientError, match="503"):
+            detect_ads("transcript", "prompt", api_key="k")
+
+    def test_quota_raises_transient_error(self, client):
+        client.models.generate_content.side_effect = _api_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded")
+        with pytest.raises(LLMTransientError):
+            detect_ads("transcript", "prompt", api_key="k")
+
+    def test_timeout_raises_transient_error(self, client):
+        client.models.generate_content.side_effect = httpx.ReadTimeout("timed out")
+        with pytest.raises(LLMTransientError):
+            detect_ads("transcript", "prompt", api_key="k")
+
+    def test_unknown_failure_is_plain_error(self, client):
+        client.models.generate_content.side_effect = _api_error(404, "NOT_FOUND", "models/x is not found")
+        with pytest.raises(LLMError) as excinfo:
+            detect_ads("transcript", "prompt", api_key="k")
+        assert type(excinfo.value) is LLMError
+        assert client.models.generate_content.call_count == 1
+
+
+class TestBuildTranscriptForLlm:
+    def test_segment_times_are_seconds_not_minutes(self):
+        # M:SS ("14:29") made models answer 1429 or 14.29 on long episodes.
+        out = ad_detect.build_transcript_for_llm(
+            "", [{"start": 869.86, "end": 872.1, "text": "Try Rips on Underdog."}], None,
         )
-        with pytest.raises(ClaudeAuthError, match="OAuth session expired"):
-            detect_ads("transcript", "prompt")
+        assert "times in seconds" in out
+        assert "[869.9-872.1] Try Rips on Underdog." in out
+        assert "14:29" not in out
 
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_overloaded_raises_transient_error(self, mock_run):
-        mock_run.return_value = _cli_result(stdout=_error_envelope("API Error: 529 Overloaded."))
-        with pytest.raises(ClaudeTransientError, match="529"):
-            detect_ads("transcript", "prompt")
-
-    @patch("siphon.ad_detect.time.sleep")
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_stdin_race_is_retried_once(self, mock_run, mock_sleep):
-        stdin_race = _cli_result(
-            stderr="Warning: no stdin data received in 3s, proceeding without it.\n"
-                   "Error: Input must be provided either through stdin or as a prompt argument when using --print",
+    def test_words_appended_after_segments(self):
+        out = ad_detect.build_transcript_for_llm(
+            "", [{"start": 0.0, "end": 1.0, "text": "Hi"}], [{"word": "Hi", "start": 0.0, "end": 0.4}],
         )
-        ok = _cli_result(returncode=0, stdout=json.dumps({"structured_output": {"segments": []}}))
-        mock_run.side_effect = [stdin_race, ok]
-
-        assert detect_ads("transcript", "prompt") == {"segments": []}
-        assert mock_run.call_count == 2
-
-    @patch("siphon.ad_detect.time.sleep")
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_stdin_race_twice_is_transient(self, mock_run, mock_sleep):
-        stdin_race = _cli_result(stderr="Warning: no stdin data received in 3s, proceeding without it.")
-        mock_run.side_effect = [stdin_race, stdin_race]
-
-        with pytest.raises(ClaudeTransientError):
-            detect_ads("transcript", "prompt")
-        assert mock_run.call_count == 2
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_unknown_failure_is_plain_cli_error_without_retry(self, mock_run):
-        mock_run.return_value = _cli_result(stderr="Error: model not found")
-
-        with pytest.raises(ClaudeCLIError) as excinfo:
-            detect_ads("transcript", "prompt")
-        assert type(excinfo.value) is ClaudeCLIError
-        assert mock_run.call_count == 1
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_prompt_is_fed_from_a_file_not_a_pipe(self, mock_run):
-        """A real file on stdin makes the prompt bytes instantly available, so the
-        CLI's hard-coded 3 s stdin guard cannot lose a scheduling race under load
-        (which is what kept happening with input= piping on 100 KB+ prompts)."""
-        seen = {}
-
-        def fake_run(cmd, **kwargs):
-            assert "input" not in kwargs
-            seen["stdin_content"] = kwargs["stdin"].read()
-            seen["path"] = kwargs["stdin"].name
-            return _cli_result(returncode=0, stdout=json.dumps({"structured_output": {"segments": []}}))
-
-        mock_run.side_effect = fake_run
-
-        detect_ads("some transcript text", "detect ads prompt")
-
-        assert "detect ads prompt" in seen["stdin_content"]
-        assert "some transcript text" in seen["stdin_content"]
-        # The temp file is cleaned up afterwards
-        import os
-        assert not os.path.exists(seen["path"])
-
-    @patch("siphon.ad_detect.subprocess.run")
-    def test_cli_spawned_at_normal_priority_on_windows(self, mock_run):
-        mock_run.return_value = _cli_result(
-            returncode=0, stdout=json.dumps({"structured_output": {"segments": []}}),
-        )
-        with patch.object(ad_detect.sys, "platform", "win32"):
-            detect_ads("transcript", "prompt")
-        # NORMAL_PRIORITY_CLASS — not BELOW_NORMAL, which loses the CLI's 3 s stdin race under load
-        assert mock_run.call_args.kwargs["creationflags"] == 0x00000020
+        assert out.index("SEGMENTS") < out.index("WORD TIMESTAMPS")
+        assert "0.00 Hi" in out

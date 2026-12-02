@@ -86,7 +86,9 @@ class TestLoadConfig:
         cfg = load_config(str(SAMPLE_CONFIG))
         assert cfg.llm.whisper_model == "base"
         assert cfg.llm.whisper_device == "cpu"
-        assert cfg.llm.claude_model == "claude-sonnet-4-6"
+        assert cfg.llm.gemini_model == "gemini-4-hydrogen"
+        assert cfg.llm.gemini_api_key is None
+        assert cfg.llm.gemini_thinking_level is None
         assert cfg.llm.confidence_threshold == 0.75
         assert cfg.llm.min_segment_duration == 7
         assert cfg.llm.max_segment_duration == 300
@@ -119,7 +121,7 @@ class TestLoadConfig:
         assert feed.type == "podcast"
         assert feed.mode == "audio"
         assert feed.llm_trim is True
-        assert feed.claude_prompt_extra == "Also remove Discord promotions."
+        assert feed.prompt_extra == "Also remove Discord promotions."
 
 
 # ---------------------------------------------------------------------------
@@ -259,8 +261,8 @@ class TestResolveFeed:
         assert resolved.type == "podcast"
         assert resolved.mode == "audio"
         assert resolved.llm_trim is True
-        assert resolved.claude_prompt_extra == "Also remove Discord promotions."
-        assert resolved.claude_prompt_override is None
+        assert resolved.prompt_extra == "Also remove Discord promotions."
+        assert resolved.prompt_override is None
 
     def test_all_fields_overridden(self):
         defaults = FeedDefaults()
@@ -291,17 +293,17 @@ class TestResolveFeed:
         assert resolved.llm_trim is True
 
     def test_prompt_fields_not_in_defaults(self):
-        """claude_prompt_extra and claude_prompt_override are per-feed only."""
+        """prompt_extra and prompt_override are per-feed only."""
         defaults = FeedDefaults()
         feed = FeedConfig(
             name="ch",
             url="http://x",
-            claude_prompt_extra="extra stuff",
-            claude_prompt_override="full override",
+            prompt_extra="extra stuff",
+            prompt_override="full override",
         )
         resolved = resolve_feed(feed, defaults)
-        assert resolved.claude_prompt_extra == "extra stuff"
-        assert resolved.claude_prompt_override == "full override"
+        assert resolved.prompt_extra == "extra stuff"
+        assert resolved.prompt_override == "full override"
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +462,23 @@ class TestOptionalSectionDefaults:
         assert isinstance(cfg.llm, LLMConfig)
         assert cfg.llm.whisper_model == "base"
         assert cfg.llm.confidence_threshold == 0.75
+
+
+class TestLegacyClaudeKeys:
+    """Config files written before the switch to Gemini keep working."""
+
+    def test_legacy_feed_prompt_keys_accepted(self):
+        feed = FeedConfig(name="f", url="http://x",
+                          claude_prompt_extra="extra", claude_prompt_override="override")
+        assert feed.prompt_extra == "extra"
+        assert feed.prompt_override == "override"
+
+    def test_legacy_concurrency_key_accepted(self):
+        assert LLMConfig(claude_concurrency=5).llm_concurrency == 5
+
+    def test_legacy_model_keys_ignored(self):
+        cfg = LLMConfig(claude_model="claude-sonnet-4-6", claude_effort="medium")
+        assert cfg.gemini_model == "gemini-4-hydrogen"
 
 
 class TestDateCutoffNormalization:

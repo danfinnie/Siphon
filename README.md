@@ -12,9 +12,9 @@
 
 # Siphon
 
-Self-hosted podcast pipeline that downloads YouTube channels and podcast feeds, filters garbage (youtube shorts, minimum length, title filter), strips ads (or any content - intros, credits, etc.) using SponsorBlock + LLM analysis (Whisper + Claude), and serves clean RSS feeds to your podcast app over Tailscale. Configurable per feed.
+Self-hosted podcast pipeline that downloads YouTube channels and podcast feeds, filters garbage (youtube shorts, minimum length, title filter), strips ads (or any content - intros, credits, etc.) using SponsorBlock + LLM analysis (Whisper + Gemini), and serves clean RSS feeds to your podcast app over Tailscale. Configurable per feed.
 
-Built for a very specific stack: **Windows, Tailscale Funnel, Pocket Casts, Claude Code (Max subscription), Firefox cookies for YouTube Premium, Youtube API key**. It works great for that. If your setup is different, expect to adapt.
+Built for a very specific stack: **Windows, Tailscale Funnel, Pocket Casts, a Gemini API key, Firefox cookies for YouTube Premium, Youtube API key**. It works great for that. If your setup is different, expect to adapt.
 
 <table>
 <tr>
@@ -29,13 +29,13 @@ Built for a very specific stack: **Windows, Tailscale Funnel, Pocket Casts, Clau
 
 ## What it does
 
-- **YouTube channels** &rarr; discovers videos via YouTube Data API v3, downloads via yt-dlp with your Firefox YouTube Premium session, applies SponsorBlock cuts, runs Whisper transcription + Claude ad detection, serves as a podcast feed
-- **Podcast feeds** &rarr; downloads audio from RSS, runs Whisper + Claude to detect and cut sponsor reads/promos/self-promotion, serves a clean RSS feed
-- **Three-queue pipeline** &rarr; Download &rarr; Whisper &rarr; Claude, each running independently with their own scheduling and concurrency
+- **YouTube channels** &rarr; discovers videos via YouTube Data API v3, downloads via yt-dlp with your Firefox YouTube Premium session, applies SponsorBlock cuts, runs Whisper transcription + Gemini ad detection, serves as a podcast feed
+- **Podcast feeds** &rarr; downloads audio from RSS, runs Whisper + Gemini to detect and cut sponsor reads/promos/self-promotion, serves a clean RSS feed
+- **Three-queue pipeline** &rarr; Download &rarr; Whisper &rarr; Gemini, each running independently with their own scheduling and concurrency
 - **Web UI** at `localhost:8585/ui/` (reachable from any device) for feed management, OPML import, live activity monitoring, stats dashboard with insights
 - **System tray icon** for pause/resume/quit with adjustable Whisper workers (runs at below-normal CPU priority)
 - **Tailscale Funnel** for HTTPS RSS serving to Pocket Casts, media served over Tailnet only (no auth needed on your network)
-- **Per-feed control** &rarr; toggle SponsorBlock, LLM trim, short blocking per feed; filter by title, duration, date; supplement or fully replace the Claude prompt per feed
+- **Per-feed control** &rarr; toggle SponsorBlock, LLM trim, short blocking per feed; filter by title, duration, date; supplement or fully replace the Gemini prompt per feed
 - **Auto-prune** &rarr; episodes you finish in Pocket Casts are automatically cleaned up via the Pocket Casts API
 - **Auto-ban** for vulnerability scanners (fail2ban-style IP blocking)
 
@@ -79,7 +79,7 @@ Siphon integrates with the Pocket Casts API to automatically clean up episodes y
 - [Tailscale](https://tailscale.com/) with Funnel enabled and MagicDNS + HTTPS certs
 - [YouTube Data API v3](https://console.cloud.google.com/apis/api/youtube.googleapis.com) key
 - Firefox with YouTube Premium logged in (for cookies)
-- Claude Code CLI on PATH (Max subscription)
+- [Gemini API key](https://aistudio.google.com/apikey) (set `llm.gemini_api_key` or the `GEMINI_API_KEY` env var)
 - NVIDIA GPU (optional, for CUDA-accelerated Whisper — requires `nvidia-cublas-cu12` and `nvidia-cudnn-cu12`)
 
 ### Install
@@ -161,13 +161,14 @@ python -m pytest tests/
 | `pocketcasts` | `feeds_per_check` | `5` | Max feeds to check per cycle (20s delay between each) |
 | `pocketcasts` | `auto_prune_interval_hours` | `24` | Hours between rechecking each feed |
 | `defaults` | `sponsorblock_delay_minutes` | `1440` | Wait for SB segments to be crowdsourced |
-| `defaults` | `llm_trim` | `false` | Enable Whisper + Claude ad detection |
+| `defaults` | `llm_trim` | `false` | Enable Whisper + Gemini ad detection |
 | `llm` | `whisper_model` | `base` | Whisper model size (tiny/base/small/medium/large) |
 | `llm` | `whisper_device` | `cpu` | Whisper device (`cpu` or `cuda`) |
 | `llm` | `whisper_workers` | `1` | Concurrent Whisper workers (CPU only, CUDA forced to 1) |
-| `llm` | `claude_concurrency` | `3` | Parallel Claude CLI invocations |
-| `llm` | `claude_model` | `claude-sonnet-4-6` | Claude model for ad detection |
-| `llm` | `claude_effort` | `medium` | Claude thinking depth (low/medium/high/max) |
+| `llm` | `llm_concurrency` | `3` | Parallel Gemini requests |
+| `llm` | `gemini_model` | `gemini-4-hydrogen` | Gemini model for ad detection |
+| `llm` | `gemini_api_key` | none | Gemini API key (falls back to `GEMINI_API_KEY` / `GOOGLE_API_KEY` env vars) |
+| `llm` | `gemini_thinking_level` | none | Thinking depth for Gemini 3+ models (`low`/`high`); unset uses the model default |
 | `llm` | `word_timestamps_max_minutes` | `45` | Max episode length for word-level timestamps |
 | `llm` | `confidence_threshold` | `0.75` | Minimum confidence to cut a detected segment |
 | `storage` | `max_disk_gb` | `1000` | Auto-prune oldest episodes when exceeded |
@@ -180,16 +181,16 @@ Every feed can override the defaults above. Set these in `config.yaml` under eac
 |-----|---------|-------------|
 | `sponsorblock` | `true` | Enable/disable SponsorBlock segment removal (YouTube only) |
 | `sponsorblock_delay_minutes` | `1440` | Wait time after publish for SB segments to be crowdsourced |
-| `llm_trim` | `false` | Enable Whisper + Claude ad detection for this feed |
+| `llm_trim` | `false` | Enable Whisper + Gemini ad detection for this feed |
 | `quality` | `1440` | YouTube video quality (`1440`, `1080`, or `max`) |
 | `block_shorts` | `true` | Filter out YouTube Shorts (< 60s) |
 | `min_duration_seconds` | `0` | Skip episodes shorter than this |
 | `date_cutoff` | none | Ignore episodes published before this date (YYYYMMDD) |
 | `title_exclude` | `[]` | Skip episodes whose title contains any of these strings |
-| `claude_prompt_extra` | none | Append additional instructions to the default Claude ad-detection prompt |
-| `claude_prompt_override` | none | Replace the default prompt entirely with a custom one |
+| `prompt_extra` | none | Append additional instructions to the default ad-detection prompt |
+| `prompt_override` | none | Replace the default prompt entirely with a custom one |
 
-`claude_prompt_extra` is useful for feed-specific tuning — e.g. *"This is an interview podcast, a guest discussing their work is not an ad."*. `claude_prompt_override` replaces the entire prompt, giving full control over what Claude looks for.
+`prompt_extra` is useful for feed-specific tuning — e.g. *"This is an interview podcast, a guest discussing their work is not an ad."*. `prompt_override` replaces the entire prompt, giving full control over what Gemini looks for.
 
 See `config.example.yaml` for the full schema.
 
@@ -214,9 +215,9 @@ flowchart TB
     end
 
     subgraph Analysis
-        CLAUDE1[Claude CLI #1<br/>+ ffmpeg cut]
-        CLAUDE2[Claude CLI #2<br/>+ ffmpeg cut]
-        CLAUDE3[Claude CLI #3<br/>+ ffmpeg cut]
+        LLM1[Gemini API #1<br/>+ ffmpeg cut]
+        LLM2[Gemini API #2<br/>+ ffmpeg cut]
+        LLM3[Gemini API #3<br/>+ ffmpeg cut]
     end
 
     subgraph Storage
@@ -246,15 +247,15 @@ flowchart TB
     POD_RSS --> POD_DL
     SB --> WHISPER
     POD_DL --> WHISPER
-    WHISPER --> CLAUDE1
-    WHISPER --> CLAUDE2
-    WHISPER --> CLAUDE3
-    CLAUDE1 --> DB
-    CLAUDE2 --> DB
-    CLAUDE3 --> DB
-    CLAUDE1 --> MEDIA
-    CLAUDE2 --> MEDIA
-    CLAUDE3 --> MEDIA
+    WHISPER --> LLM1
+    WHISPER --> LLM2
+    WHISPER --> LLM3
+    LLM1 --> DB
+    LLM2 --> DB
+    LLM3 --> DB
+    LLM1 --> MEDIA
+    LLM2 --> MEDIA
+    LLM3 --> MEDIA
     DB --> RSS_SRV
     DB --> WEB_SRV
     MEDIA --> MEDIA_SRV
@@ -267,9 +268,9 @@ flowchart TB
 
     style YT_API fill:#c0392b,color:#fff
     style WHISPER fill:#2c3e50,color:#fff
-    style CLAUDE1 fill:#8e44ad,color:#fff
-    style CLAUDE2 fill:#8e44ad,color:#fff
-    style CLAUDE3 fill:#8e44ad,color:#fff
+    style LLM1 fill:#8e44ad,color:#fff
+    style LLM2 fill:#8e44ad,color:#fff
+    style LLM3 fill:#8e44ad,color:#fff
     style SB fill:#2980b9,color:#fff
     style DB fill:#2c3e50,color:#fff
     style MEDIA fill:#2c3e50,color:#fff
@@ -292,27 +293,27 @@ The pipeline uses three independent workers, each running on their own schedule:
 |--------|----------|-------------|-------------|
 | **Download** | 5 min | Sequential (rate limited) | Downloads media, applies SponsorBlock for YouTube |
 | **Whisper** | 30 sec | CUDA: 1 / CPU: 1-5 (configurable) | Transcribes audio with word-level timestamps. Singleton model, shared weights. |
-| **Claude** | 30 sec | 3 concurrent (configurable) | Detects ad segments, applies ffmpeg cuts |
+| **Gemini** | 30 sec | 3 concurrent (configurable) | Detects ad segments, applies ffmpeg cuts |
 
 Episodes flow through: `eligible` &rarr; `downloading` &rarr; `pending_whisper` &rarr; `pending_claude` &rarr; `done`
 
 Episodes only appear in RSS after the full pipeline completes. Feeds without LLM trim skip directly to `done`.
 
-### How Claude processes ads
+### How Gemini processes ads
 
 1. **Whisper** transcribes the audio with word-level timestamps (CUDA: ~30s, CPU: ~5min per episode)
-2. Claude receives a dual-format transcript:
-   - **Segments** (coarse, for understanding context): `[0:00-0:45] Welcome to the show...`
+2. Gemini receives a dual-format transcript:
+   - **Segments** (coarse, for understanding context, times in seconds): `[0.0-45.0] Welcome to the show...`
    - **Word timestamps** (precise, for cut points): `0.00 Welcome  0.31 to  0.45 the...`
-3. Claude identifies ad segments with start/end times and confidence scores
+3. Gemini identifies ad segments with start/end times and confidence scores
 4. Segments above the confidence threshold are cut via ffmpeg stream copy
-5. Per-episode metrics recorded: whisper time, claude time, ffmpeg time, word count, device used
+5. Per-episode metrics recorded: whisper time, LLM time, ffmpeg time, word count, device used
 
 For episodes longer than 45 minutes, word timestamps are omitted to stay within context limits (configurable).
 
 ### How ffmpeg cuts work
 
-Claude returns all ad segments with timestamps referencing the **original file**. Rather than cutting sequentially (which would shift timestamps after each cut), ffmpeg inverts the cut list into keep-ranges:
+Gemini returns all ad segments with timestamps referencing the **original file**. Rather than cutting sequentially (which would shift timestamps after each cut), ffmpeg inverts the cut list into keep-ranges:
 
 1. Sort all ad segments by start time and merge overlaps
 2. Invert to get the **keep ranges** — the gaps between ads

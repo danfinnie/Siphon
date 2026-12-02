@@ -47,7 +47,7 @@
     <div class="stat-value">{{ total_time_saved_display }}</div>
     <div class="stat-label">Time Saved</div>
   </div>
-  <div class="stat stat-lifetime" title="Total ad segments removed by Claude LLM analysis">
+  <div class="stat stat-lifetime" title="Total ad segments removed by Gemini LLM analysis">
     <i data-lucide="scissors" class="stat-watermark"></i>
     <div class="stat-value">{{ total_llm_cuts | commafy }}</div>
     <div class="stat-label">LLM Cuts</div>
@@ -74,7 +74,7 @@
     <div class="stat-value">{{ total_words | commafy }}</div>
     <div class="stat-label">Words Processed</div>
   </div>
-  <div class="stat stat-lifetime" title="Average Whisper + Claude processing time per episode">
+  <div class="stat stat-lifetime" title="Average Whisper + Gemini processing time per episode">
     <i data-lucide="clock" class="stat-watermark"></i>
     <div class="stat-value">{{ avg_processing_display }}</div>
     <div class="stat-label">Avg Process</div>
@@ -201,7 +201,7 @@ testCookies();
   <div class="card insight-card" style="padding:12px; border-left:3px solid var(--warning);">
     <div class="insight-title"><i data-lucide="layers" style="width:14px;height:14px;"></i> Queue Backlog</div>
     {% for item in insights.queue_hogs %}
-    <div class="insight-entry" style="opacity:{{ 1.0 - loop.index0 * 0.15 }};">{{ item.name }} &mdash; {{ item.total }} (SB {{ item.sb }} | DL {{ item.dl }} | W {{ item.whisper }} | C {{ item.claude }})</div>
+    <div class="insight-entry" style="opacity:{{ 1.0 - loop.index0 * 0.15 }};">{{ item.name }} &mdash; {{ item.total }} (SB {{ item.sb }} | DL {{ item.dl }} | W {{ item.whisper }} | G {{ item.claude }})</div>
     {% endfor %}
   </div>
   {% endif %}

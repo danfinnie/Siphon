@@ -53,7 +53,7 @@
       {% if has_queue %}
       <div class="feed-queue">
         <span class="queue-dot"></span>
-        Queue:{% set parts = [] %}{% if feed.sb_waiting %}{% set _ = parts.append(feed.sb_waiting ~ ' SB wait') %}{% endif %}{% if feed.dl_ready %}{% set _ = parts.append(feed.dl_ready ~ ' ready') %}{% endif %}{% if feed.dl_active %}{% set _ = parts.append(feed.dl_active ~ ' downloading') %}{% endif %}{% if feed.whisper_pending %}{% set _ = parts.append(feed.whisper_pending ~ ' whisper') %}{% endif %}{% if feed.claude_pending %}{% set _ = parts.append(feed.claude_pending ~ ' claude') %}{% endif %} {{ parts | join(' | ') }}
+        Queue:{% set parts = [] %}{% if feed.sb_waiting %}{% set _ = parts.append(feed.sb_waiting ~ ' SB wait') %}{% endif %}{% if feed.dl_ready %}{% set _ = parts.append(feed.dl_ready ~ ' ready') %}{% endif %}{% if feed.dl_active %}{% set _ = parts.append(feed.dl_active ~ ' downloading') %}{% endif %}{% if feed.whisper_pending %}{% set _ = parts.append(feed.whisper_pending ~ ' whisper') %}{% endif %}{% if feed.claude_pending %}{% set _ = parts.append(feed.claude_pending ~ ' gemini') %}{% endif %} {{ parts | join(' | ') }}
       </div>
       {% endif %}
     </div>
@@ -140,12 +140,12 @@
         <input type="text" name="title_exclude" value="{{ feed.title_exclude | join(', ') }}" style="width:100%;">
       </div>
       <div class="form-group">
-        <label>Claude Prompt Extra</label>
-        <textarea name="claude_prompt_extra" rows="2">{{ feed.claude_prompt_extra or '' }}</textarea>
+        <label>Prompt Extra</label>
+        <textarea name="prompt_extra" rows="2">{{ feed.prompt_extra or '' }}</textarea>
       </div>
       <div class="form-group">
-        <label>Claude Prompt Override</label>
-        <textarea name="claude_prompt_override" rows="2">{{ feed.claude_prompt_override or '' }}</textarea>
+        <label>Prompt Override</label>
+        <textarea name="prompt_override" rows="2">{{ feed.prompt_override or '' }}</textarea>
       </div>
       <div class="form-group">
         <label>Pocket Casts URL</label>

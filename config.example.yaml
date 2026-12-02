@@ -56,8 +56,9 @@ llm:
   whisper_model: "base"           # tiny | base | small | medium | large
   whisper_device: "cpu"           # cpu | cuda
   whisper_word_timestamps: true   # word-level timestamps for precise ad cuts
-  claude_model: "claude-sonnet-4-6"
-  claude_effort: "medium"         # low | medium | high | max
+  gemini_model: "gemini-4-hydrogen"
+  gemini_api_key: "YOUR_GEMINI_API_KEY"   # or leave unset and use the GEMINI_API_KEY env var
+  # gemini_thinking_level: "low"  # Gemini 3+ only: low | high (unset = model default)
   confidence_threshold: 0.75
   min_segment_duration: 7
   max_segment_duration: 300
@@ -102,5 +103,5 @@ feeds:
     url: "https://somepodcast.com/rss"
     type: podcast
     llm_trim: true
-    claude_prompt_extra: |
+    prompt_extra: |
       Also remove segments where the host promotes their Discord server.

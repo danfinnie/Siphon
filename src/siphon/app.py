@@ -75,7 +75,7 @@ def create_app(config: SiphonConfig) -> FastAPI:
             from siphon.activity import check_paused
             from siphon.pipeline import (
                 check_feeds, process_downloads,
-                process_whisper, process_claude,
+                process_whisper, process_llm,
             )
 
             def _reload_config():
@@ -107,10 +107,10 @@ def create_app(config: SiphonConfig) -> FastAPI:
                     return
                 await process_whisper(app.state.config, app.state.db)
 
-            async def _scheduled_process_claude():
+            async def _scheduled_process_llm():
                 if check_paused():
                     return
-                await process_claude(app.state.config, app.state.db)
+                await process_llm(app.state.config, app.state.db)
 
             async def _scheduled_resource_snapshot():
                 # Always runs (even while paused) — we want the resource trend
@@ -142,10 +142,10 @@ def create_app(config: SiphonConfig) -> FastAPI:
                 name='Process Whisper',
             )
             scheduler.add_job(
-                _scheduled_process_claude, 'interval',
+                _scheduled_process_llm, 'interval',
                 seconds=30,
-                id='process_claude',
-                name='Process Claude',
+                id='process_llm',
+                name='Process Gemini',
             )
             scheduler.add_job(
                 _scheduled_resource_snapshot, 'interval',

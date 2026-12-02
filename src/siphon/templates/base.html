@@ -521,7 +521,7 @@
       var parts = [];
       if (sys.active_dl > 0) parts.push('Downloading' + (sys.active_dl > 1 ? ' (' + sys.active_dl + ')' : ''));
       if (sys.active_whisper > 0) parts.push('Whisper processing' + (sys.active_whisper > 1 ? ' (' + sys.active_whisper + ')' : ''));
-      if (sys.active_claude > 0) parts.push('Claude processing' + (sys.active_claude > 1 ? ' (' + sys.active_claude + ')' : ''));
+      if (sys.active_claude > 0) parts.push('Gemini processing' + (sys.active_claude > 1 ? ' (' + sys.active_claude + ')' : ''));
       if (parts.length > 0) return parts.join(' + ');
       var checks = [];
       if (sys.checking_feeds) checks.push('Feeds');
@@ -552,8 +552,8 @@
           }
           barHtml += '<span>Limits: YT ' + (sys.youtube_downloads_this_hour||0) + '/' + (sys.youtube_downloads_max||0) + '/hr';
           barHtml += ' | Pod ' + (sys.podcast_downloads_this_hour||0) + '/' + (sys.podcast_downloads_max||0) + '/hr</span>';
-          barHtml += '<span>Queued: SB ' + (sys.sb_queue||0) + ' | DL ' + (sys.dl_queue||0) + ' | Whisper ' + (sys.whisper_queue||0) + ' | Claude ' + (sys.claude_queue||0) + '</span>';
-          barHtml += '<span>Active: DL ' + (sys.active_dl||0) + ' | Whisper ' + (sys.active_whisper||0) + ' | Claude ' + (sys.active_claude||0) + '</span>';
+          barHtml += '<span>Queued: SB ' + (sys.sb_queue||0) + ' | DL ' + (sys.dl_queue||0) + ' | Whisper ' + (sys.whisper_queue||0) + ' | Gemini ' + (sys.claude_queue||0) + '</span>';
+          barHtml += '<span>Active: DL ' + (sys.active_dl||0) + ' | Whisper ' + (sys.active_whisper||0) + ' | Gemini ' + (sys.active_claude||0) + '</span>';
           document.getElementById('activity-status-bar').innerHTML = barHtml;
           var entries = data.entries || [];
           var maxEntries = activityExpanded ? entries.length : 5;

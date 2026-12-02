@@ -1,7 +1,7 @@
 # Siphon - Claude Code Guide
 
 ## What this is
-Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → Claude ad detection → clean RSS feeds served via Tailscale Funnel to Pocket Casts.
+Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → Gemini ad detection → clean RSS feeds served via Tailscale Funnel to Pocket Casts.
 
 ## Running & Testing
 ```bash
@@ -23,16 +23,16 @@ This is a public repo. NEVER commit:
 All personal config/data lives outside the repo. The .gitignore covers config.yaml, *.db, media/, and temp.txt.
 
 ## Architecture
-Three-queue pipeline: Download → Whisper → Claude. Each runs independently on its own scheduler interval. Episodes flow: `pending` → `eligible` → `downloading` → `pending_whisper` → `pending_claude` → `done`. Feeds without LLM trim skip directly to `done`.
+Three-queue pipeline: Download → Whisper → LLM (Gemini). Each runs independently on its own scheduler interval. Episodes flow: `pending` → `eligible` → `downloading` → `pending_whisper` → `pending_claude` → `done`. Feeds without LLM trim skip directly to `done`.
 
 Key modules:
-- `pipeline.py` — orchestrates all three workers, feed checking, download/whisper/claude processing
+- `pipeline.py` — orchestrates all three workers, feed checking, download/whisper/LLM processing
 - `db.py` — SQLite with WAL mode, all episode state management, migrations via ALTER TABLE
 - `config.py` — Pydantic v2 models, `resolve_feed()` merges per-feed overrides onto defaults
 - `app.py` — FastAPI factory with lifespan, APScheduler, security middleware
 - `routes/ui.py` — Web UI (htmx SPA), stats dashboard, feed management, OPML import
 - `youtube.py` — YouTube Data API v3 (playlistItems + videos.list for duration/region)
-- `ad_detect.py` — Claude CLI invocation with JSON schema, dual-format transcript
+- `ad_detect.py` — Gemini API call (google-genai SDK) with JSON schema, dual-format transcript
 - `cutter.py` — ffmpeg segment cutting via inversion (keep-ranges, not sequential cuts)
 - `sponsorblock.py` — SponsorBlock API for segment count + duration
 - `filters.py` — Pure functions for short/duration/title/date filtering
@@ -71,7 +71,8 @@ Download functions set the correct next status atomically (`pending_whisper` if 
 - CUDA Whisper forced to 1 worker (CTranslate2 can't do concurrent GPU kernels)
 - Whisper prompt piped via stdin, not CLI arg (Windows 32K char limit)
 - Region-blocked videos filtered during discovery via `contentDetails.regionRestriction`
-- Claude CLI failures are typed in `ad_detect.py`: `ClaudeAuthError` (logged out → worker pauses 10 min, alert in tray + activity footer), `ClaudeTransientError` (529 / usage limit / stdin race → backoff, no strike), plain `ClaudeCLIError` (3 strikes → `LLM: skipped`). With `--output-format json` the CLI reports errors in stdout `result`, not stderr. The CLI is spawned at NORMAL priority on purpose (its hard-coded 3 s stdin guard loses races when starved)
+- Gemini failures are typed in `ad_detect.py`: `LLMAuthError` (no API key / key rejected → worker pauses 10 min, alert in tray + activity footer), `LLMTransientError` (429 quota / 5xx / timeout / network → backoff, no strike), plain `LLMError` (3 strikes → `LLM: skipped`). API key comes from `llm.gemini_api_key`, else `GEMINI_API_KEY` / `GOOGLE_API_KEY`
+- The episode status `pending_claude`, the DB column `claude_duration_seconds` and the `"claude"` worker key in activity/UI stats are legacy names kept to avoid a data migration; they now mean the Gemini stage. Per-feed `claude_prompt_extra` / `claude_prompt_override` and `llm.claude_concurrency` are still accepted as aliases
 - YouTube player clients: don't pin them in code. Pins go stale silently: `web_embedded` (pinned 2026-08 when `web_creator` 403'd) became SABR-only around 2026-11-19, and every download was 360p for days. yt-dlp picks clients (override via `youtube.player_clients`), the muxed `/best` fallback refuses ≤360p (`_MIN_MUXED_FALLBACK_HEIGHT`) so a SABR'd client fails over to the anonymous retry, and yt-dlp warnings go to siphon.log (`yt-dlp: ...`). Downloads that suddenly 403 or drop quality across every feed = upgrade yt-dlp (`pip install --user -U "yt-dlp[default]"`) and check client selection, not cookies
 - Media files go through ffmpeg stream copy in several places (`cutter.py`). Always map streams explicitly: ffmpeg's default selection keeps one video stream by its own ranking, and has picked a cover PNG over the real video. Every concat piece must carry the same streams (a piece with no video keyframe has no video track), and ffmpeg can exit 0 while writing an mp4 with no moov atom, so cut output is validated (duration, video present) before replacing the original
 

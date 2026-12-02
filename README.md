@@ -14,7 +14,7 @@
 
 Self-hosted podcast pipeline that downloads YouTube channels and podcast feeds, filters garbage (youtube shorts, minimum length, title filter), strips ads (or any content - intros, credits, etc.) using SponsorBlock + LLM analysis (Whisper + Gemini), and serves clean RSS feeds to your podcast app over Tailscale. Configurable per feed.
 
-Built for a very specific stack: **Windows, Tailscale Funnel, Pocket Casts, a Gemini API key, Firefox cookies for YouTube Premium, Youtube API key**. It works great for that. If your setup is different, expect to adapt.
+Built for a very specific stack: **Windows, Tailscale, a Gemini API key, Firefox cookies for YouTube Premium, Youtube API key**. It works great for that. If your setup is different, expect to adapt.
 
 <table>
 <tr>
@@ -34,9 +34,8 @@ Built for a very specific stack: **Windows, Tailscale Funnel, Pocket Casts, a Ge
 - **Three-queue pipeline** &rarr; Download &rarr; Whisper &rarr; Gemini, each running independently with their own scheduling and concurrency
 - **Web UI** at `localhost:8585/ui/` (reachable from any device) for feed management, OPML import, live activity monitoring, stats dashboard with insights
 - **System tray icon** for pause/resume/quit with adjustable Whisper workers (runs at below-normal CPU priority)
-- **Tailscale Funnel** for HTTPS RSS serving to Pocket Casts, media served over Tailnet only (no auth needed on your network)
+- **Tailnet serving** &rarr; RSS feeds (Basic Auth) and media (Tailnet only, no auth) for any podcast app on a device running Tailscale
 - **Per-feed control** &rarr; toggle SponsorBlock, LLM trim, short blocking per feed; filter by title, duration, date; supplement or fully replace the Gemini prompt per feed
-- **Auto-prune** &rarr; episodes you finish in Pocket Casts are automatically cleaned up via the Pocket Casts API
 - **Auto-ban** for vulnerability scanners (fail2ban-style IP blocking)
 
 ## Web UI
@@ -45,7 +44,7 @@ Available at `http://localhost:8585/ui/`, or from any other device at `http://<h
 
 - **Dashboard** with system stats, lifetime metrics, and insights (most stale feeds, disk hogs, longest processing, cut stats)
 - **Feed management** — add/edit/delete feeds with all per-feed config options, type-aware forms (YouTube vs podcast)
-- **OPML import** for bulk podcast migration from Pocket Casts or other apps
+- **OPML import** for bulk podcast migration from another podcast app
 - **Episodes page** — open any processed episode to read its transcript with the cut ads highlighted, see exactly what was cut (ads that ran back to back appear as one cut) and what was flagged but not cut, and play the original and cleaned audio side by side. A **Process again** card sends the episode back through the queue with your current settings: "Redo ad detection" reuses the saved transcript, "Re-transcribe and redo" also runs Whisper again, and "Re-download and redo everything" fetches the episode from the podcast's feed again, so it works for any podcast episode even when no original was kept (an episode that was filtered, pruned or failed gets "Download and process"). A re-download goes to a separate file and only replaces the current copy once it has downloaded and passed checks, so a failed attempt changes nothing; a finished episode stays in the feed until then. Tick "Every episode" on the list to find episodes that were never processed. Redone episodes leave the feed until they are done. Podcasts that insert different ads on each download may give a different result. Needs `storage.keep_inspection_data: true` to keep the original audio and transcript of new episodes (about twice the disk per cut episode; older episodes still list their cuts)
 - **Live activity log** in sticky footer with queue status, worker activity, and timing
 - **Sort & filter** — bidirectional sort by name, date, LLM cuts, SB cuts, size, time saved; filter by YouTube, Podcast, LLM, SponsorBlock
@@ -60,15 +59,6 @@ Available at `http://localhost:8585/ui/`, or from any other device at `http://<h
 - **Test YouTube Login** — verify Firefox cookie status
 - **Open Config** — launch web UI
 
-## Auto-Prune
-
-Siphon integrates with the Pocket Casts API to automatically clean up episodes you've finished listening to or archived. Runs in the background — no manual maintenance needed.
-
-- Episodes marked as **completed** or **archived** in Pocket Casts are pruned from disk
-- Always keeps at least 1 episode per feed (Pocket Casts requires it for private feeds)
-- Checks a few feeds per cycle with configurable interval (default: every 24 hours per feed)
-- Requires Pocket Casts email/password login (no SSO)
-
 ## Setup
 
 ### Prerequisites
@@ -77,7 +67,7 @@ Siphon integrates with the Pocket Casts API to automatically clean up episodes y
 - ffmpeg on PATH
 - Deno 2.3+ on PATH (for yt-dlp's YouTube challenge solver)
 - yt-dlp kept current (`pip install -U yt-dlp`) — YouTube-side changes routinely break releases more than a couple of months old
-- [Tailscale](https://tailscale.com/) with Funnel enabled and MagicDNS + HTTPS certs
+- [Tailscale](https://tailscale.com/) with MagicDNS on the server and on the devices running your podcast app
 - [YouTube Data API v3](https://console.cloud.google.com/apis/api/youtube.googleapis.com) key
 - Firefox with YouTube Premium logged in (for cookies)
 - [Gemini API key](https://aistudio.google.com/apikey) (set `llm.gemini_api_key` or the `GEMINI_API_KEY` env var)
@@ -122,19 +112,9 @@ pythonw -m siphon -c "path\to\siphon-data\config.yaml"
 
 Use `--verbose` flag for console output. Use `--no-tray` to disable the system tray icon.
 
-### Tailscale Funnel
+### Subscribing
 
-```bash
-tailscale funnel --bg 8585
-```
-
-RSS feeds are served over HTTPS with Basic Auth. Media files are served over Tailnet only (no auth, requires Tailscale on your phone).
-
-### Pocket Casts
-
-1. Copy the RSS URL from the web UI (includes embedded auth credentials)
-2. Submit at [pocketcasts.com/submit](https://pocketcasts.com/submit) as a private feed
-3. Save the `pca.st/private/...` URL back in the feed's settings
+Set `server.base_url` to the server's Tailnet address (for example `http://mypc.tailnet-name.ts.net:8585`). RSS feeds are served with Basic Auth; media files are served to Tailnet and localhost clients only (no auth). Copy a feed's RSS URL from the web UI (it includes the auth credentials) and add it to a podcast app on a device that is on your Tailnet. The app has to fetch the feed itself, so podcast apps that fetch feeds through their own servers won't work.
 
 ### Tests
 
@@ -152,15 +132,11 @@ python -m pytest tests/
 | `youtube` | `quota_cooldown_hours` | `4` | Hours to pause after API 403 |
 | `youtube` | `country` | `US` | ISO country code for filtering region-blocked videos |
 | `server` | `timezone` | `America/Los_Angeles` | Timezone for activity log timestamps |
-| `server` | `media_base_url` | `""` | Tailnet-internal URL for media files |
+| `server` | `base_url` | required | Tailnet URL used for feed links and the copied RSS URL |
+| `server` | `media_base_url` | `""` | Separate base URL for media enclosures (defaults to `base_url`) |
 | `schedule` | `check_interval_minutes` | `30` | How often to check for new episodes |
 | `schedule` | `youtube_max_downloads_per_hour` | `10` | YouTube download rate limit |
 | `schedule` | `podcast_max_downloads_per_hour` | `120` | Podcast download rate limit |
-| `pocketcasts` | `email` | `""` | Pocket Casts login email (for auto-prune) |
-| `pocketcasts` | `password` | `""` | Pocket Casts login password |
-| `pocketcasts` | `auto_prune` | `false` | Auto-prune episodes completed/archived in Pocket Casts |
-| `pocketcasts` | `feeds_per_check` | `5` | Max feeds to check per cycle (20s delay between each) |
-| `pocketcasts` | `auto_prune_interval_hours` | `24` | Hours between rechecking each feed |
 | `defaults` | `sponsorblock_delay_minutes` | `1440` | Wait for SB segments to be crowdsourced |
 | `defaults` | `llm_trim` | `false` | Enable Whisper + Gemini ad detection |
 | `llm` | `whisper_model` | `base` | Whisper model size (tiny/base/small/medium/large) |
@@ -238,14 +214,13 @@ flowchart TB
     end
 
     subgraph Network
-        FUNNEL[Tailscale Funnel<br/>HTTPS + Basic Auth]
-        TAILNET[Tailscale Network<br/>HTTP, no auth]
+        TAILNET_RSS[Tailscale Network<br/>Basic Auth]
+        TAILNET[Tailscale Network<br/>Tailnet only, no auth]
         LOCALHOST[Any client<br/>No auth]
     end
 
     subgraph Clients
-        PC_SCRAPER[Pocket Casts<br/>Feed Scraper]
-        PC_APP[Pocket Casts<br/>App Playback]
+        PODAPP[Podcast App<br/>on a Tailnet device]
         WEBUI[Web UI<br/>Dashboard + Feed Management]
     end
 
@@ -265,11 +240,11 @@ flowchart TB
     DB --> RSS_SRV
     DB --> WEB_SRV
     MEDIA --> MEDIA_SRV
-    RSS_SRV --> FUNNEL
+    RSS_SRV --> TAILNET_RSS
     MEDIA_SRV --> TAILNET
     WEB_SRV --> LOCALHOST
-    FUNNEL --> PC_SCRAPER
-    TAILNET --> PC_APP
+    TAILNET_RSS --> PODAPP
+    TAILNET --> PODAPP
     LOCALHOST --> WEBUI
 
     style YT_API fill:#c0392b,color:#fff
@@ -283,11 +258,10 @@ flowchart TB
     style RSS_SRV fill:#16a085,color:#fff
     style MEDIA_SRV fill:#16a085,color:#fff
     style WEB_SRV fill:#16a085,color:#fff
-    style FUNNEL fill:#27ae60,color:#fff
+    style TAILNET_RSS fill:#27ae60,color:#fff
     style TAILNET fill:#27ae60,color:#fff
     style LOCALHOST fill:#27ae60,color:#fff
-    style PC_SCRAPER fill:#f39c12,color:#fff
-    style PC_APP fill:#f39c12,color:#fff
+    style PODAPP fill:#f39c12,color:#fff
     style WEBUI fill:#f39c12,color:#fff
 ```
 

@@ -1,4 +1,4 @@
-<div id="card-{{ feed.name }}" class="card feed-card" data-feed-type="{{ feed.feed_type }}" data-feed-name="{{ (feed.display_name or feed.name)|lower }}" data-llm="{{ feed.llm_trim }}" data-sb="{{ 'True' if feed.sponsorblock and feed.feed_type == 'youtube' else 'False' }}" data-llm-cuts="{{ feed.llm_cuts_total }}" data-sb-cuts="{{ feed.sb_cuts_total }}" data-disk="{{ feed.disk_usage_mb }}" data-latest="{{ feed.latest_episode_raw }}" data-time-saved="{{ feed.time_saved_secs }}" data-count="{{ feed.in_rss }}" data-pc="{{ 'True' if feed.pc_url else 'False' }}">
+<div id="card-{{ feed.name }}" class="card feed-card" data-feed-type="{{ feed.feed_type }}" data-feed-name="{{ (feed.display_name or feed.name)|lower }}" data-llm="{{ feed.llm_trim }}" data-sb="{{ 'True' if feed.sponsorblock and feed.feed_type == 'youtube' else 'False' }}" data-llm-cuts="{{ feed.llm_cuts_total }}" data-sb-cuts="{{ feed.sb_cuts_total }}" data-disk="{{ feed.disk_usage_mb }}" data-latest="{{ feed.latest_episode_raw }}" data-time-saved="{{ feed.time_saved_secs }}" data-count="{{ feed.in_rss }}">
   <div class="feed-card-layout">
     <div class="feed-artwork">
       {% if feed.image_url %}
@@ -22,9 +22,6 @@
         </div>
         <div class="feed-buttons">
           <button class="btn btn-secondary btn-small" onclick="copyRSS('{{ feed.name }}')" title="Copy RSS URL with auth"><i data-lucide="link" style="width:14px;height:14px;"></i> RSS</button>
-          {% if feed.pc_url %}
-          <a href="{{ feed.pc_url }}" class="btn btn-secondary btn-small" style="background:#f43e37;" target="_blank" title="Open in Pocket Casts"><i data-lucide="headphones" style="width:14px;height:14px;"></i> PC</a>
-          {% endif %}
           <button class="btn btn-small" onclick="toggleEdit('{{ feed.name }}')"><i data-lucide="settings" style="width:14px;height:14px;"></i> Edit</button>
           <button class="btn btn-danger btn-small"
                   hx-post="/ui/feed-action" hx-target="#card-{{ feed.name }}" hx-swap="outerHTML"
@@ -146,10 +143,6 @@
       <div class="form-group">
         <label>Prompt Override</label>
         <textarea name="prompt_override" rows="2">{{ feed.prompt_override or '' }}</textarea>
-      </div>
-      <div class="form-group">
-        <label>Pocket Casts URL</label>
-        <input type="text" name="pc_url" value="{{ feed.pc_url or '' }}" placeholder="https://pca.st/..." style="width:100%;">
       </div>
       <div style="display:flex; gap:8px; margin-top:8px;">
         <button type="submit" class="btn btn-small save-btn">Save</button>

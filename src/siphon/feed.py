@@ -1,4 +1,4 @@
-"""RSS feed generation with iTunes namespace for Pocket Casts compatibility."""
+"""RSS feed generation with iTunes namespace for podcast app compatibility."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def generate_feed_xml(
     image_url:
         Channel-level artwork URL (e.g. from podcast RSS).
     media_base_url:
-        Tailnet-internal base URL for enclosure URLs.  Falls back to
+        Separate base URL for enclosure URLs.  Falls back to
         *base_url* when not provided.
     sponsorblock_active:
         Whether SponsorBlock is enabled for this feed (used in the

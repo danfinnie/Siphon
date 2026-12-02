@@ -19,7 +19,6 @@
   <button class="btn btn-small btn-secondary filter-btn" data-filter="podcast" onclick="toggleFilter('podcast')">Podcast</button>
   <button class="btn btn-small btn-secondary filter-btn" data-filter="llm" onclick="toggleFilter('llm')">LLM</button>
   <button class="btn btn-small btn-secondary filter-btn" data-filter="sb" onclick="toggleFilter('sb')">SB</button>
-  <button class="btn btn-small btn-secondary filter-btn" data-filter="pc" onclick="toggleFilter('pc')">PC</button>
 </div>
 
 <div id="feed-list">
@@ -100,7 +99,6 @@ function getFilterMatch(filter, card) {
   if (filter === 'podcast') return card.dataset.feedType === 'podcast';
   if (filter === 'llm') return card.dataset.llm === 'True';
   if (filter === 'sb') return card.dataset.sb === 'True';
-  if (filter === 'pc') return card.dataset.pc === 'True';
   return true;
 }
 

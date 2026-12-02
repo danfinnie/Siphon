@@ -1,8 +1,8 @@
 server:
   host: "0.0.0.0"
   port: 8585
-  base_url: "https://mypc.tailnet-name.ts.net"
-  media_base_url: "http://mypc.tailnet-name.ts.net:8585"
+  base_url: "http://mypc.tailnet-name.ts.net:8585"   # Tailnet address podcast apps use
+  # media_base_url: ""   # optional separate base for media enclosures (defaults to base_url)
 
 auth:
   username: "siphon"
@@ -16,13 +16,6 @@ youtube:
   # yt-dlp release; only pin clients as a temporary workaround. A download
   # that fails with cookies is retried anonymously with yt-dlp's defaults.
   # player_clients: ["web_embedded"]
-
-pocketcasts:
-  email: ""
-  password: ""
-  auto_prune: false  # Auto-prune episodes completed/archived in Pocket Casts
-  feeds_per_check: 5  # Max feeds to check per cycle (20s delay between each)
-  auto_prune_interval_hours: 24  # Hours between rechecking each feed
 
 storage:
   download_dir: "/path/to/downloads"

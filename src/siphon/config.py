@@ -105,14 +105,6 @@ class YouTubeConfig(BaseModel):
     player_clients: list[str] | None = None
 
 
-class PocketCastsConfig(BaseModel):
-    email: str = ""
-    password: str = ""
-    auto_prune: bool = False
-    feeds_per_check: int = 5
-    auto_prune_interval_hours: int = 24
-
-
 class CookiesConfig(BaseModel):
     source: str = "browser"
     browser: str = "firefox"
@@ -241,9 +233,6 @@ class FeedConfig(BaseModel):
     # Display name for RSS/UI (not in FeedDefaults)
     display_name: Optional[str] = None
 
-    # Pocket Casts private URL (not in FeedDefaults)
-    pc_url: Optional[str] = None
-
     @field_validator("date_cutoff", mode="before")
     @classmethod
     def _validate_date_cutoff(cls, v: object) -> str | None:
@@ -289,9 +278,6 @@ class ResolvedFeed(BaseModel):
     # Display name for RSS/UI (no default fallback)
     display_name: str | None = None
 
-    # Pocket Casts private URL (no default fallback)
-    pc_url: str | None = None
-
 
 class SiphonConfig(BaseModel):
     server: ServerConfig
@@ -300,7 +286,6 @@ class SiphonConfig(BaseModel):
     youtube: YouTubeConfig
     schedule: ScheduleConfig = ScheduleConfig()
     cookies: CookiesConfig = CookiesConfig()
-    pocketcasts: PocketCastsConfig = PocketCastsConfig()
     defaults: FeedDefaults = FeedDefaults()
     llm: LLMConfig = LLMConfig()
     feeds: list[FeedConfig]
@@ -323,7 +308,6 @@ def resolve_feed(feed: FeedConfig, defaults: FeedDefaults) -> ResolvedFeed:
     merged["prompt_extra"] = feed.prompt_extra
     merged["prompt_override"] = feed.prompt_override
     merged["display_name"] = feed.display_name
-    merged["pc_url"] = feed.pc_url
     # A rolling age limit becomes a date cutoff (YYYYMMDD); the later of the two wins
     if merged.get("max_age_days"):
         rolling = (datetime.now(timezone.utc) - timedelta(days=merged["max_age_days"])).strftime("%Y%m%d")

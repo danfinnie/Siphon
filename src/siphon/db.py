@@ -86,9 +86,6 @@ MIGRATIONS = [
     "ALTER TABLE episodes ADD COLUMN whisper_model TEXT",
     # SponsorBlock seconds removed (total duration of all SB segments)
     "ALTER TABLE episodes ADD COLUMN sb_seconds_removed REAL",
-    # Pocket Casts podcast UUID for auto-prune
-    "ALTER TABLE feeds ADD COLUMN pc_uuid TEXT",
-    "ALTER TABLE feeds ADD COLUMN pc_last_checked TEXT",
     # Episode page: download this episode again (the current copy stays until the new one is ready)
     "ALTER TABLE episodes ADD COLUMN redownload_requested INTEGER NOT NULL DEFAULT 0",
 ]

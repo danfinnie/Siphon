@@ -163,6 +163,40 @@ class TestKeepRanges:
         assert (20.0, 20.0 + MIN_KEEP_SECONDS) in keep
 
 
+    # merge_gap: content this short between cuts is cut too
+
+    def test_merge_gap_cuts_sliver_between_ads(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 41.5, "end": 70.0}]
+        assert _keep_ranges(segs, 600.0)[1] == [(0.0, 10.0), (40.0, 41.5), (70.0, 600.0)]
+        n, keep = _keep_ranges(segs, 600.0, merge_gap=2.0)
+        assert n == 1
+        assert keep == [(0.0, 10.0), (70.0, 600.0)]
+
+    def test_merge_gap_is_inclusive(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 42.0, "end": 70.0}]
+        assert _keep_ranges(segs, 600.0, merge_gap=2.0)[1] == [(0.0, 10.0), (70.0, 600.0)]
+
+    def test_merge_gap_keeps_longer_content(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 42.5, "end": 70.0}]
+        assert (40.0, 42.5) in _keep_ranges(segs, 600.0, merge_gap=2.0)[1]
+
+    def test_merge_gap_applies_at_file_edges(self):
+        segs = [{"start": 1.5, "end": 50.0}, {"start": 100.0, "end": 598.0}]
+        assert _keep_ranges(segs, 600.0, merge_gap=2.0)[1] == [(50.0, 100.0)]
+
+    def test_merge_gap_never_lowers_the_minimum(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 20.5, "end": 40.0}]
+        assert _keep_ranges(segs, 100.0, merge_gap=0.1)[1] == [(0.0, 10.0), (40.0, 100.0)]
+        assert _keep_ranges(segs, 100.0, merge_gap=0)[1] == [(0.0, 10.0), (40.0, 100.0)]
+
+    def test_merge_gap_unsorted_and_overlapping(self):
+        segs = [{"start": 50.0, "end": 60.0}, {"start": 10.0, "end": 30.0},
+                {"start": 25.0, "end": 48.5}]
+        n, keep = _keep_ranges(segs, 100.0, merge_gap=2.0)
+        assert n == 1
+        assert keep == [(0.0, 10.0), (60.0, 100.0)]
+
+
 # ------------------------------------------------------------------ #
 # Integration tests with real ffmpeg
 # ------------------------------------------------------------------ #
@@ -224,6 +258,35 @@ class TestCutterIntegration:
         # Original file should now be shorter
         new_duration = get_duration(test_file)
         assert 6.0 <= new_duration <= 8.0
+
+    def test_merge_gap_removes_sliver_between_ads(self, tmp_path):
+        test_file = str(tmp_path / "test.wav")
+        self._create_test_audio(test_file, 20.0)
+        ads = [{"start": 5.0, "end": 8.0}, {"start": 9.5, "end": 12.0}]
+
+        unmerged = str(tmp_path / "unmerged.wav")
+        cut_segments(test_file, ads, output_path=unmerged)
+        merged = str(tmp_path / "merged.wav")
+        cut_segments(test_file, ads, output_path=merged, merge_gap=2.0)
+
+        # Without merging the 1.5s gap survives (20 - 5.5 = 14.5s); with it, 5-12 goes (13s)
+        assert get_duration(unmerged) == pytest.approx(14.5, abs=0.1)
+        assert get_duration(merged) == pytest.approx(13.0, abs=0.1)
+
+    def test_merge_gap_drops_scraps_at_file_edges(self, tmp_path):
+        test_file = str(tmp_path / "test.wav")
+        output_file = str(tmp_path / "output.wav")
+        self._create_test_audio(test_file, 20.0)
+
+        cut_segments(
+            test_file,
+            [{"start": 1.5, "end": 5.0}, {"start": 15.0, "end": 18.5}],
+            output_path=output_file,
+            merge_gap=2.0,
+        )
+
+        # Only 5-15 survives; the 1.5s lead-in and tail are cut too
+        assert get_duration(output_file) == pytest.approx(10.0, abs=0.1)
 
 
 def _ffmpeg(*args: str) -> None:

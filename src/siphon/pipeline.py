@@ -1224,7 +1224,10 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
             t0_ffmpeg = time.time()
             for attempt in range(2):
                 try:
-                    await loop.run_in_executor(None, cut_segments, file_path, high_confidence)
+                    await loop.run_in_executor(
+                        None, cut_segments, file_path, high_confidence,
+                        None, config.llm.merge_gap_seconds,
+                    )
                     ffmpeg_duration = time.time() - t0_ffmpeg
                     logger.info("Applied %d cuts to %s in %.1fs", len(high_confidence), file_path, ffmpeg_duration)
                     break

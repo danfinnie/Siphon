@@ -335,6 +335,12 @@ class TestLLMWorker:
         assert ep["llm_cuts_applied"] == 1
         assert ep["claude_duration_seconds"] is not None
 
+        # The configured merge gap (default 2s) is handed to the cutter
+        mock_cut.assert_called_once()
+        args = mock_cut.call_args.args
+        assert args[0] == path
+        assert args[3] == config.llm.merge_gap_seconds == 2.0
+
         # Transcript file should be cleaned up
         transcript_file = _transcript_path(config, "llm-feed", "vid001")
         assert not os.path.exists(transcript_file)

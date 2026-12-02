@@ -130,6 +130,10 @@ class LLMConfig(BaseModel):
     confidence_threshold: float = 0.75
     min_segment_duration: int = 7
     max_segment_duration: int = 300
+    # Content between two cuts (or between a cut and either end of the file)
+    # that is this many seconds or shorter is cut too, so a sliver of audio
+    # isn't left between back-to-back ads. 0 keeps only the cutter's 1 s floor.
+    merge_gap_seconds: float = Field(2.0, ge=0)
     llm_concurrency: int = Field(3, validation_alias=AliasChoices("llm_concurrency", "claude_concurrency"))
 
 

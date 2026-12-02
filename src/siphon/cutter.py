@@ -234,15 +234,30 @@ def _stream_signature(streams: list[dict]) -> list[str]:
     return sorted(s.get("codec_type", "") for s in streams)
 
 
-def _keep_ranges(segments: list[dict], total_duration: float) -> tuple[int, list[tuple[float, float]]]:
-    """Invert cut segments into keep-ranges of at least MIN_KEEP_SECONDS.
+def _keep_ranges(
+    segments: list[dict],
+    total_duration: float,
+    merge_gap: float = 0.0,
+) -> tuple[int, list[tuple[float, float]]]:
+    """Invert cut segments into keep-ranges.
+
+    A stretch of content between two cuts (or between a cut and the start or
+    end of the file) is cut too when it is shorter than MIN_KEEP_SECONDS
+    (stream copy can't produce it) or no longer than ``merge_gap`` seconds
+    (a sliver of audio between back-to-back ads).  ``merge_gap`` of 0 leaves
+    only the MIN_KEEP_SECONDS floor.
 
     Returns ``(number_of_merged_cuts, keep_ranges)``.
     """
+    merge_gap = max(0.0, float(merge_gap or 0.0))
+
+    def too_short(length: float) -> bool:
+        return length < MIN_KEEP_SECONDS or length <= merge_gap
+
     merged: list[list[float]] = []
     for seg in sorted(segments, key=lambda s: s["start"]):
         start, end = float(seg["start"]), float(seg["end"])
-        if merged and start - merged[-1][1] < MIN_KEEP_SECONDS:
+        if merged and too_short(start - merged[-1][1]):
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
@@ -250,10 +265,10 @@ def _keep_ranges(segments: list[dict], total_duration: float) -> tuple[int, list
     keep: list[tuple[float, float]] = []
     prev_end = 0.0
     for start, end in merged:
-        if start - prev_end >= MIN_KEEP_SECONDS:
+        if not too_short(start - prev_end):
             keep.append((prev_end, start))
         prev_end = max(prev_end, end)
-    if total_duration - prev_end >= MIN_KEEP_SECONDS:
+    if not too_short(total_duration - prev_end):
         keep.append((prev_end, total_duration))
     return len(merged), keep
 
@@ -262,6 +277,7 @@ def cut_segments(
     input_path: str,
     segments: list[dict],
     output_path: str | None = None,
+    merge_gap: float = 0.0,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -275,6 +291,10 @@ def cut_segments(
     duration, video still present) before replacing the original.  If
     validation fails, the original file is preserved.
 
+    Content left between cuts that is ``merge_gap`` seconds or shorter is cut
+    along with them (see ``_keep_ranges``), so back-to-back ads don't leave a
+    sliver of audio behind.
+
     If output_path is None, overwrites the input file.
     Returns the final output path.
     """
@@ -283,7 +303,7 @@ def cut_segments(
         return input_path
 
     total_duration = get_duration(input_path)
-    n_cuts, keep_ranges = _keep_ranges(segments, total_duration)
+    n_cuts, keep_ranges = _keep_ranges(segments, total_duration, merge_gap)
 
     if not keep_ranges:
         logger.warning("All content would be cut — skipping")

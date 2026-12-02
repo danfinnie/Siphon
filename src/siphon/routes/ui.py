@@ -241,7 +241,6 @@ def _get_feed_display(request: Request) -> list[dict]:
             "prompt_extra": resolved.prompt_extra,
             "prompt_override": resolved.prompt_override,
             "display_name": resolved.display_name,
-            "pc_url": resolved.pc_url,
             "image_url": db_feed.get("image_url"),
             "last_checked_at": db_feed.get("last_checked_at"),
             "checked_relative": checked_relative,
@@ -939,7 +938,6 @@ async def add_feed_submit(
     prompt_extra: str = Form(""),
     prompt_override: str = Form(""),
     display_name: str = Form(""),
-    pc_url: str = Form(""),
 ):
     config = request.app.state.config
     db = request.app.state.db
@@ -999,8 +997,6 @@ async def add_feed_submit(
         feed_data["prompt_override"] = prompt_override
     if display_name:
         feed_data["display_name"] = display_name
-    if pc_url:
-        feed_data["pc_url"] = pc_url
 
     new_feed = FeedConfig(**feed_data)
     config.feeds.append(new_feed)
@@ -1034,7 +1030,6 @@ async def feed_action(
     prompt_extra: str = Form(""),
     prompt_override: str = Form(""),
     display_name: str = Form(""),
-    pc_url: str = Form(""),
     new_name: str = Form(""),
 ):
     config = request.app.state.config
@@ -1046,7 +1041,7 @@ async def feed_action(
             sponsorblock_categories, sponsorblock_delay_minutes,
             block_shorts, min_duration_seconds,
             llm_trim, date_cutoff, title_exclude, prompt_extra,
-            prompt_override, display_name, pc_url,
+            prompt_override, display_name,
         )
     elif action == "rename":
         return _do_rename(request, config, db, feed_name, new_name)
@@ -1062,7 +1057,7 @@ def _do_update(request, config, db, feed_name, mode, quality, sponsorblock,
                sponsorblock_categories, sponsorblock_delay_minutes,
                block_shorts, min_duration_seconds,
                llm_trim, date_cutoff, title_exclude, prompt_extra,
-               prompt_override, display_name, pc_url=""):
+               prompt_override, display_name):
     defaults = config.defaults
     for i, fc in enumerate(config.feeds):
         if fc.name == feed_name:
@@ -1108,8 +1103,6 @@ def _do_update(request, config, db, feed_name, mode, quality, sponsorblock,
                 update["prompt_override"] = prompt_override
             if display_name:
                 update["display_name"] = display_name
-            if pc_url:
-                update["pc_url"] = pc_url
 
             config.feeds[i] = FeedConfig(**update)
             break

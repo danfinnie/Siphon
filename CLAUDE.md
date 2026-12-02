@@ -1,7 +1,7 @@
 # Siphon - Claude Code Guide
 
 ## What this is
-Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → Gemini ad detection → clean RSS feeds served via Tailscale Funnel to Pocket Casts.
+Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → Gemini ad detection → clean RSS feeds served over the Tailnet to podcast apps.
 
 ## Running & Testing
 ```bash

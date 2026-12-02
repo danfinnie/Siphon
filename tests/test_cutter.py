@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import os
-import random
 import subprocess
 from unittest.mock import patch, MagicMock
 
 import pytest
 
 from siphon.cutter import (
+    MIN_KEEP_SECONDS,
+    _keep_ranges,
     cut_segments,
     extract_audio,
     get_duration,
     has_real_video_stream,
-    merge_segments,
+    normalize_timestamps,
 )
 
 
@@ -104,13 +105,15 @@ class TestCutSegmentsMocked:
         assert result == "/file.mp3"
 
     @patch("shutil.move")
+    @patch("siphon.cutter._probe_streams")
     @patch("siphon.cutter.validate_file")
     @patch("siphon.cutter.get_duration")
     @patch("siphon.cutter.subprocess.run")
-    def test_calls_ffmpeg_for_segments(self, mock_run, mock_duration, mock_validate, mock_move):
-        mock_duration.return_value = 600.0
+    def test_calls_ffmpeg_for_segments(self, mock_run, mock_duration, mock_validate, mock_probe, mock_move):
+        mock_duration.side_effect = [600.0, 570.0]  # input, then cut output
         mock_run.return_value = MagicMock(returncode=0, stderr="")
         mock_validate.return_value = True
+        mock_probe.return_value = [{"index": 0, "codec_type": "audio", "codec_name": "mp3"}]
 
         result = cut_segments(
             "/tmp/test.mp3",
@@ -125,123 +128,73 @@ class TestCutSegmentsMocked:
         mock_validate.assert_called_once()
 
 
-def _segs(*pairs):
-    return [{"start": float(a), "end": float(b)} for a, b in pairs]
+class TestKeepRanges:
+    def test_simple_inversion(self):
+        n, keep = _keep_ranges([{"start": 10.0, "end": 40.0}], 600.0)
+        assert n == 1
+        assert keep == [(0.0, 10.0), (40.0, 600.0)]
+
+    def test_abutting_segments_leave_no_sliver(self):
+        """Claude's segments often abut with 20 ms gaps -- those slivers used
+        to become their own (empty) pieces and break the concat."""
+        segs = [{"start": 0, "end": 14.68}, {"start": 14.7, "end": 25.16},
+                {"start": 164.68, "end": 247.88}, {"start": 658.74, "end": 665},
+                {"start": 665.02, "end": 685.24}, {"start": 685.26, "end": 738}]
+        n, keep = _keep_ranges(segs, 738.0)
+        assert n == 3
+        assert keep == [(25.16, 164.68), (247.88, 658.74)]
+
+    def test_short_head_and_tail_are_cut(self):
+        n, keep = _keep_ranges([{"start": 0.5, "end": 50.0}, {"start": 100.0, "end": 599.5}], 600.0)
+        assert keep == [(50.0, 100.0)]
+
+    def test_short_but_real_pieces_are_kept(self):
+        # A 2 s gap is real content; whether it survives depends on the piece's
+        # streams (checked in cut_segments), not on its length.
+        n, keep = _keep_ranges([{"start": 2.0, "end": 5.0}, {"start": 7.0, "end": 9.0}], 10.0)
+        assert keep == [(0.0, 2.0), (5.0, 7.0), (9.0, 10.0)]
+
+    def test_everything_cut(self):
+        n, keep = _keep_ranges([{"start": 0.0, "end": 600.0}], 600.0)
+        assert keep == []
+
+    def test_gap_of_exactly_minimum_is_kept(self):
+        n, keep = _keep_ranges([{"start": 10.0, "end": 20.0}, {"start": 20.0 + MIN_KEEP_SECONDS, "end": 40.0}], 100.0)
+        assert (20.0, 20.0 + MIN_KEEP_SECONDS) in keep
 
 
-class TestMergeSegments:
-    @pytest.mark.parametrize(
-        "segments, max_gap, expected",
-        [
-            pytest.param([(10, 20), (15, 25)], 0.0, [(10, 25)], id="overlap-merged-even-with-no-gap"),
-            pytest.param([(10, 20), (20, 30)], 0.0, [(10, 30)], id="touching-merged-with-no-gap"),
-            pytest.param([(10, 20), (21, 30)], 0.0, [(10, 20), (21, 30)], id="small-gap-kept-when-disabled"),
-            pytest.param([(10, 20), (21.5, 30)], 2.0, [(10, 30)], id="gap-under-threshold"),
-            pytest.param([(10, 20), (22, 30)], 2.0, [(10, 30)], id="gap-exactly-at-threshold"),
-            pytest.param([(10, 20), (22.01, 30)], 2.0, [(10, 20), (22.01, 30)], id="gap-just-over-threshold"),
-            pytest.param([(21.5, 30), (10, 20)], 2.0, [(10, 30)], id="unsorted-input"),
-            pytest.param(
-                [(10, 20), (21, 30), (31.5, 40), (60, 70)], 2.0, [(10, 40), (60, 70)],
-                id="chain-of-close-cuts",
-            ),
-            pytest.param([(10, 50), (20, 30)], 2.0, [(10, 50)], id="contained-cut-keeps-outer-end"),
-            pytest.param([(10, 50), (20, 30), (51, 55)], 2.0, [(10, 55)], id="gap-measured-from-outer-end"),
-            pytest.param([(10, 20), (21, 30)], -1.0, [(10, 20), (21, 30)], id="negative-gap-treated-as-zero"),
-            pytest.param([(10, 20), (21, 30)], None, [(10, 20), (21, 30)], id="none-gap-treated-as-zero"),
-            pytest.param([], 2.0, [], id="empty"),
-        ],
-    )
-    def test_merging_between_cuts(self, segments, max_gap, expected):
-        assert merge_segments(_segs(*segments), max_gap=max_gap) == _segs(*expected)
+    # merge_gap: content this short between cuts is cut too
 
-    @pytest.mark.parametrize(
-        "segments, max_gap, expected",
-        [
-            pytest.param([(1.5, 30)], 2.0, [(0, 30)], id="lead-in-under-threshold-dropped"),
-            pytest.param([(2, 30)], 2.0, [(0, 30)], id="lead-in-at-threshold-dropped"),
-            pytest.param([(2.5, 30)], 2.0, [(2.5, 30)], id="lead-in-over-threshold-kept"),
-            pytest.param([(500, 598.5)], 2.0, [(500, 600)], id="tail-under-threshold-dropped"),
-            pytest.param([(500, 598)], 2.0, [(500, 600)], id="tail-at-threshold-dropped"),
-            pytest.param([(500, 597)], 2.0, [(500, 597)], id="tail-over-threshold-kept"),
-            pytest.param([(0.5, 30), (500, 599.5)], 0.0, [(0.5, 30), (500, 599.5)], id="edges-kept-when-disabled"),
-            pytest.param([(1, 299), (300.5, 599)], 2.0, [(0, 600)], id="everything-collapses-to-one-cut"),
-            pytest.param([(500, 610)], 2.0, [(500, 610)], id="cut-past-end-not-shortened"),
-        ],
-    )
-    def test_extends_cuts_to_file_edges(self, segments, max_gap, expected):
-        result = merge_segments(_segs(*segments), max_gap=max_gap, total_duration=600.0)
-        assert result == _segs(*expected)
+    def test_merge_gap_cuts_sliver_between_ads(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 41.5, "end": 70.0}]
+        assert _keep_ranges(segs, 600.0)[1] == [(0.0, 10.0), (40.0, 41.5), (70.0, 600.0)]
+        n, keep = _keep_ranges(segs, 600.0, merge_gap=2.0)
+        assert n == 1
+        assert keep == [(0.0, 10.0), (70.0, 600.0)]
 
-    def test_tail_untouched_without_total_duration(self):
-        assert merge_segments(_segs((500, 599.9)), max_gap=2.0) == _segs((500, 599.9))
+    def test_merge_gap_is_inclusive(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 42.0, "end": 70.0}]
+        assert _keep_ranges(segs, 600.0, merge_gap=2.0)[1] == [(0.0, 10.0), (70.0, 600.0)]
 
-    def test_does_not_mutate_input(self):
-        segs = [{"start": 1.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
-        merge_segments(segs, max_gap=2.0, total_duration=31.0)
-        assert segs == [{"start": 1.0, "end": 20.0, "label": "a"}, {"start": 21.0, "end": 30.0}]
+    def test_merge_gap_keeps_longer_content(self):
+        segs = [{"start": 10.0, "end": 40.0}, {"start": 42.5, "end": 70.0}]
+        assert (40.0, 42.5) in _keep_ranges(segs, 600.0, merge_gap=2.0)[1]
 
-    @pytest.mark.parametrize("seed", range(25))
-    def test_invariants_on_random_input(self, seed):
-        """Output is sorted, gaps exceed max_gap, and every input second stays cut."""
-        rng = random.Random(seed)
-        total, max_gap = 600.0, rng.choice([0.0, 0.5, 2.0, 5.0])
-        segs = []
-        for _ in range(rng.randint(1, 12)):
-            a = round(rng.uniform(0, total - 1), 2)
-            segs.append({"start": a, "end": round(min(total, a + rng.uniform(0.1, 60)), 2)})
+    def test_merge_gap_applies_at_file_edges(self):
+        segs = [{"start": 1.5, "end": 50.0}, {"start": 100.0, "end": 598.0}]
+        assert _keep_ranges(segs, 600.0, merge_gap=2.0)[1] == [(50.0, 100.0)]
 
-        merged = merge_segments(segs, max_gap=max_gap, total_duration=total)
+    def test_merge_gap_never_lowers_the_minimum(self):
+        segs = [{"start": 10.0, "end": 20.0}, {"start": 20.5, "end": 40.0}]
+        assert _keep_ranges(segs, 100.0, merge_gap=0.1)[1] == [(0.0, 10.0), (40.0, 100.0)]
+        assert _keep_ranges(segs, 100.0, merge_gap=0)[1] == [(0.0, 10.0), (40.0, 100.0)]
 
-        for prev, nxt in zip(merged, merged[1:]):
-            assert nxt["start"] - prev["end"] > max_gap
-        for seg in merged:
-            assert seg["start"] < seg["end"]
-        if max_gap:
-            assert merged[0]["start"] == 0.0 or merged[0]["start"] > max_gap
-            assert merged[-1]["end"] == total or total - merged[-1]["end"] > max_gap
-        for seg in segs:
-            assert any(m["start"] <= seg["start"] and seg["end"] <= m["end"] for m in merged)
-
-    @patch("shutil.move")
-    @patch("siphon.cutter.validate_file")
-    @patch("siphon.cutter.get_duration")
-    @patch("siphon.cutter.subprocess.run")
-    def test_cut_segments_uses_merge_gap(self, mock_run, mock_duration, mock_validate, mock_move):
-        mock_duration.return_value = 600.0
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        mock_validate.return_value = True
-
-        cut_segments(
-            "/tmp/test.mp3",
-            [{"start": 10.0, "end": 40.0}, {"start": 41.0, "end": 60.0}],
-            output_path="/tmp/output.mp3",
-            merge_gap=2.0,
-        )
-
-        # One merged cut leaves two keep-ranges (0-10, 60-600): 2 extractions + 1 concat
-        assert mock_run.call_count == 3
-
-    @patch("shutil.move")
-    @patch("siphon.cutter.validate_file")
-    @patch("siphon.cutter.get_duration")
-    @patch("siphon.cutter.subprocess.run")
-    def test_cut_segments_extends_to_edges(self, mock_run, mock_duration, mock_validate, mock_move):
-        mock_duration.return_value = 600.0
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        mock_validate.return_value = True
-
-        cut_segments(
-            "/tmp/test.mp3",
-            [{"start": 1.0, "end": 40.0}, {"start": 500.0, "end": 599.0}],
-            output_path="/tmp/output.mp3",
-            merge_gap=2.0,
-        )
-
-        # Edge scraps dropped: one keep-range (40-500) = 1 extraction + 1 concat
-        assert mock_run.call_count == 2
-        extract_cmd = mock_run.call_args_list[0][0][0]
-        assert extract_cmd[extract_cmd.index("-ss") + 1] == "40.0"
-        assert extract_cmd[extract_cmd.index("-to") + 1] == "500.0"
+    def test_merge_gap_unsorted_and_overlapping(self):
+        segs = [{"start": 50.0, "end": 60.0}, {"start": 10.0, "end": 30.0},
+                {"start": 25.0, "end": 48.5}]
+        n, keep = _keep_ranges(segs, 100.0, merge_gap=2.0)
+        assert n == 1
+        assert keep == [(0.0, 10.0), (60.0, 100.0)]
 
 
 # ------------------------------------------------------------------ #
@@ -309,31 +262,16 @@ class TestCutterIntegration:
     def test_merge_gap_removes_sliver_between_ads(self, tmp_path):
         test_file = str(tmp_path / "test.wav")
         self._create_test_audio(test_file, 20.0)
-        ads = [{"start": 5.0, "end": 8.0}, {"start": 9.0, "end": 12.0}]
+        ads = [{"start": 5.0, "end": 8.0}, {"start": 9.5, "end": 12.0}]
 
         unmerged = str(tmp_path / "unmerged.wav")
         cut_segments(test_file, ads, output_path=unmerged)
         merged = str(tmp_path / "merged.wav")
         cut_segments(test_file, ads, output_path=merged, merge_gap=2.0)
 
-        # Without merging the 1s gap survives (20 - 6 = 14s); with it, 5-12 goes (13s)
-        assert get_duration(unmerged) == pytest.approx(14.0, abs=0.1)
+        # Without merging the 1.5s gap survives (20 - 5.5 = 14.5s); with it, 5-12 goes (13s)
+        assert get_duration(unmerged) == pytest.approx(14.5, abs=0.1)
         assert get_duration(merged) == pytest.approx(13.0, abs=0.1)
-
-    def test_merge_gap_keeps_content_over_threshold(self, tmp_path):
-        test_file = str(tmp_path / "test.wav")
-        output_file = str(tmp_path / "output.wav")
-        self._create_test_audio(test_file, 20.0)
-
-        cut_segments(
-            test_file,
-            [{"start": 5.0, "end": 8.0}, {"start": 11.0, "end": 14.0}],
-            output_path=output_file,
-            merge_gap=2.0,
-        )
-
-        # The 3s gap is real content and must be kept: 20 - 6 = 14s
-        assert get_duration(output_file) == pytest.approx(14.0, abs=0.1)
 
     def test_merge_gap_drops_scraps_at_file_edges(self, tmp_path):
         test_file = str(tmp_path / "test.wav")
@@ -342,10 +280,161 @@ class TestCutterIntegration:
 
         cut_segments(
             test_file,
-            [{"start": 1.0, "end": 5.0}, {"start": 15.0, "end": 18.5}],
+            [{"start": 1.5, "end": 5.0}, {"start": 15.0, "end": 18.5}],
             output_path=output_file,
             merge_gap=2.0,
         )
 
-        # Only 5-15 survives; the 1s lead-in and 1.5s tail are cut too
+        # Only 5-15 survives; the 1.5s lead-in and tail are cut too
         assert get_duration(output_file) == pytest.approx(10.0, abs=0.1)
+
+
+def _ffmpeg(*args: str) -> None:
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args],
+                   capture_output=True, check=True)
+
+
+def _streams(path: str) -> list[tuple[str, str, int]]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,codec_name:stream_disposition=attached_pic", "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    result = []
+    for line in out:
+        name, ctype, apic = line.split(",")
+        result.append((ctype, name, int(apic)))
+    return result
+
+
+@needs_ffmpeg
+class TestCutterVideoIntegration:
+    """Real-ffmpeg reproductions of the 2026-11 cut failures."""
+
+    @pytest.fixture()
+    def long_gop_video(self, tmp_path) -> str:
+        """60 s 320x180 video, one keyframe every 10 s, AAC audio, PNG cover
+        art and chapter markers (which mp4 stores as an extra text track)."""
+        plain = str(tmp_path / "plain.mp4")
+        cover = str(tmp_path / "cover.png")
+        chapters = tmp_path / "chapters.txt"
+        out = str(tmp_path / "video.mp4")
+        _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                "-t", "60", "-c:v", "mpeg4", "-g", "300", "-keyint_min", "300",
+                "-c:a", "aac", "-shortest", plain)
+        _ffmpeg("-f", "lavfi", "-i", "color=c=red:size=640x360", "-frames:v", "1", cover)
+        chapters.write_text(
+            ";FFMETADATA1\n"
+            + "".join(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={a * 1000}\nEND={b * 1000}\ntitle=Part {a}\n"
+                      for a, b in ((0, 15), (15, 35), (35, 60)))
+        )
+        _ffmpeg("-i", plain, "-i", cover, "-i", str(chapters), "-map", "0", "-map", "1",
+                "-map_chapters", "2", "-c", "copy", "-disposition:v:1", "attached_pic", out)
+        return out
+
+    def test_chapter_track_does_not_disqualify_pieces(self, long_gop_video, tmp_path):
+        """Chapters were copied into each piece as a data track, so the piece
+        stream check rejected every piece that overlapped a chapter."""
+        out = str(tmp_path / "cut.mp4")
+        cut_segments(long_gop_video, [{"start": 20.0, "end": 30.0}], output_path=out)
+        assert 48.0 <= get_duration(out) <= 52.0
+        assert [t for t, _, _ in _streams(out)] == ["video", "audio"]
+
+    def test_short_gap_between_ads_yields_valid_video(self, long_gop_video, tmp_path):
+        """A 2 s keep-range between two ads has no keyframe; its stream-copy
+        piece was audio-only and the concat wrote an mp4 with no moov atom."""
+        out = str(tmp_path / "cut.mp4")
+        cut_segments(long_gop_video, [{"start": 12.0, "end": 20.0}, {"start": 22.0, "end": 31.0}],
+                     output_path=out)
+        assert 37.0 <= get_duration(out) <= 43.0
+        assert has_real_video_stream(out)
+
+    def test_piece_without_keyframe_is_dropped_not_fatal(self, long_gop_video, tmp_path):
+        """A 5 s keep-range (above the minimum) between keyframes 10 s apart
+        has no video; it is dropped instead of corrupting the output."""
+        out = str(tmp_path / "cut.mp4")
+        cut_segments(long_gop_video, [{"start": 12.0, "end": 20.5}, {"start": 25.5, "end": 31.0}],
+                     output_path=out)
+        assert has_real_video_stream(out)
+        assert 34.0 <= get_duration(out) <= 43.0
+
+    def test_cover_art_is_not_turned_into_a_video_track(self, long_gop_video, tmp_path):
+        out = str(tmp_path / "cut.mp4")
+        cut_segments(long_gop_video, [{"start": 20.0, "end": 30.0}], output_path=out)
+        types = [(t, n) for t, n, _ in _streams(out)]
+        assert types == [("video", "mpeg4"), ("audio", "aac")]
+
+    def test_mp3_with_abutting_segments(self, tmp_path):
+        src = str(tmp_path / "ep.mp3")
+        out = str(tmp_path / "cut.mp3")
+        _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "120",
+                "-c:a", "libmp3lame", src)
+        cut_segments(src, [{"start": 0, "end": 14.68}, {"start": 14.7, "end": 25.16},
+                           {"start": 60.0, "end": 70.0}, {"start": 70.02, "end": 80.0}],
+                     output_path=out)
+        assert 72.0 <= get_duration(out) <= 76.0
+
+
+def _embed_cover_with_mutagen(mp4_path: str, png_path: str) -> None:
+    """Embed cover art the way yt-dlp's EmbedThumbnail does (an iTunes covr atom)."""
+    from mutagen.mp4 import MP4, MP4Cover
+
+    m = MP4(mp4_path)
+    with open(png_path, "rb") as fh:
+        m["covr"] = [MP4Cover(fh.read(), imageformat=MP4Cover.FORMAT_PNG)]
+    m.save()
+
+
+@needs_ffmpeg
+class TestNormalizeTimestampsIntegration:
+    @pytest.fixture()
+    def plain_video(self, tmp_path) -> str:
+        path = str(tmp_path / "plain.mp4")
+        _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                "-t", "60", "-c:v", "mpeg4", "-g", "60", "-c:a", "aac", "-shortest", path)
+        return path
+
+    def test_keeps_real_video_when_demoted_cover_comes_first(self, plain_video, tmp_path):
+        """Reproduces the jakkuh episode that became a still image.
+
+        yt-dlp embedded a ~2.5 MB PNG cover, then its stream-copy SponsorBlock
+        cut demoted the cover to a regular multi-frame track at the head of
+        the file, with the real streams starting 16 s in.  Normalizing without
+        explicit maps (and with the default probe budget, used up by the PNG
+        frames) kept the cover and dropped the real video."""
+        cover = str(tmp_path / "cover.png")
+        _ffmpeg("-f", "lavfi", "-i", "nullsrc=s=1280x720,geq=random(1)*255:random(2)*255:random(3)*255",
+                "-frames:v", "1", cover)
+        _embed_cover_with_mutagen(plain_video, cover)
+        # The same inpoint/outpoint concat yt-dlp's ModifyChapters runs
+        source = plain_video.replace("\\", "/")
+        concat = tmp_path / "list.txt"
+        concat.write_text(
+            "ffconcat version 1.0\n"
+            f"file '{source}'\ninpoint 17.5\noutpoint 30\n"
+            f"file '{source}'\ninpoint 40\noutpoint 50\n"
+            f"file '{source}'\ninpoint 55\n"
+        )
+        src = str(tmp_path / "ep.mp4")
+        _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat),
+                "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", src)
+        assert ("video", "png", 0) in _streams(src)  # the demoted cover track
+        assert has_real_video_stream(src)
+
+        assert normalize_timestamps(src) is True
+
+        assert has_real_video_stream(src)
+        assert [(t, n) for t, n, _ in _streams(src)] == [("video", "mpeg4"), ("audio", "aac")]
+
+    def test_keeps_proper_cover_art(self, plain_video, tmp_path):
+        cover = str(tmp_path / "cover.png")
+        _ffmpeg("-f", "lavfi", "-i", "color=c=red:size=640x360", "-frames:v", "1", cover)
+        _embed_cover_with_mutagen(plain_video, cover)
+        src = str(tmp_path / "ep.mp4")
+        _ffmpeg("-itsoffset", "5", "-i", plain_video, "-map", "0", "-c", "copy", src)
+
+        assert normalize_timestamps(src) is True
+
+        assert _streams(src) == [("video", "mpeg4", 0), ("audio", "aac", 0), ("video", "png", 1)]

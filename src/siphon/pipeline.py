@@ -2,7 +2,7 @@
 
 Three independent workers form a queue-based pipeline:
 
-    Download Queue -> Whisper Queue -> Claude Queue
+    Download Queue -> Whisper Queue -> Gemini Queue
        (5 min)         (30 sec)         (30 sec)
 
 The download worker fetches media files and sets status to
@@ -11,8 +11,8 @@ pending_whisper (if llm_trim is enabled) or done (if not).
 The Whisper worker transcribes one episode at a time, saves the
 transcript JSON to disk, and moves the episode to pending_claude.
 
-The Claude worker reads transcript JSON, runs ad detection with
-Claude, applies ffmpeg cuts, and sets the episode to done.
+The Gemini worker reads transcript JSON, runs ad detection with
+Gemini, applies ffmpeg cuts, and sets the episode to done.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from siphon.activity import (
     worker_done,
     worker_start,
 )
-from siphon.ad_detect import ClaudeAuthError, ClaudeTransientError
+from siphon.ad_detect import LLMAuthError, LLMTransientError
 from siphon.config import SiphonConfig, resolve_feed
 from siphon.db import Database
 from siphon.downloader import (
@@ -671,7 +671,7 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
     video_url = f"https://www.youtube.com/watch?v={video_id}"
 
     loop = asyncio.get_event_loop()
-    await loop.run_in_executor(
+    info = await loop.run_in_executor(
         None, download_video, video_url, resolved,
         config.cookies, config.storage.download_dir,
         config.youtube.player_clients,
@@ -721,14 +721,23 @@ async def _download_youtube_episode(episode, resolved, config, db) -> None:
             db.update_episode_status(video_id, feed_name, "filtered", filter_reason=filter_reason, duration=duration)
             return
 
-        # Query SponsorBlock for segment info if enabled
+        # Record the SponsorBlock cuts yt-dlp actually made.  The API is
+        # queried as well, purely to flag downloads where yt-dlp cut fewer
+        # segments than SponsorBlock lists (they used to be reported as cut).
         sb_kwargs: dict = {}
         if resolved.sponsorblock:
             from siphon.sponsorblock import get_segment_info
-            sb_cuts, sb_secs = await loop.run_in_executor(
+            applied = info.get("siphon_sponsorblock") if isinstance(info, dict) else None
+            api_cuts, api_secs = await loop.run_in_executor(
                 None, get_segment_info, video_id, resolved.sponsorblock_categories,
             )
+            sb_cuts, sb_secs = applied if applied is not None else (api_cuts, api_secs)
             logger.info("SponsorBlock segments for %s: %d (%.1fs removed)", video_id, sb_cuts, sb_secs)
+            if applied is not None and api_cuts > sb_cuts:
+                logger.warning(
+                    "SponsorBlock lists %d segments (%.1fs) for %s/%s but yt-dlp cut only %d (%.1fs)",
+                    api_cuts, api_secs, feed_name, video_id, sb_cuts, sb_secs,
+                )
             sb_kwargs = {"sb_cuts_applied": sb_cuts, "sb_seconds_removed": sb_secs}
 
         # Normalize timestamps (fixes SB stream-copy desync)
@@ -997,96 +1006,96 @@ async def _process_one_whisper(ep: dict, config: SiphonConfig, db: Database) -> 
 
 
 # ---------------------------------------------------------------------- #
-# Worker 3: Claude ad detection
+# Worker 3: Gemini ad detection
 # ---------------------------------------------------------------------- #
 
-# Claude CLI back-off.  Systemic failures — a logged-out CLI, API overload,
-# usage limits — pause the whole worker instead of burning each episode's
+# Gemini back-off.  Systemic failures — a missing/invalid API key, API overload,
+# quota limits — pause the whole worker instead of burning each episode's
 # three strikes (which is how a two-day OAuth outage in Aug 2026 turned into
 # ~110 permanently skipped episodes).  Module state survives scheduler ticks.
-CLAUDE_AUTH_COOLDOWN_SECONDS = 600
-CLAUDE_TRANSIENT_BACKOFF_SECONDS = (120, 300, 900, 1800)
-CLAUDE_AUTH_ALERT_KEY = "claude_auth"
-CLAUDE_AUTH_ALERT_MESSAGE = (
-    "Claude CLI is logged out — run `claude /login` on the host. "
+LLM_AUTH_COOLDOWN_SECONDS = 600
+LLM_TRANSIENT_BACKOFF_SECONDS = (120, 300, 900, 1800)
+LLM_AUTH_ALERT_KEY = "llm_auth"
+LLM_AUTH_ALERT_MESSAGE = (
+    "Gemini API key is missing or invalid — set llm.gemini_api_key (or GEMINI_API_KEY). "
     "Ad detection is paused; queued episodes resume automatically."
 )
 
-_claude_cooldown_until: float = 0.0
-_claude_cooldown_reason: str = ""
-_claude_transient_failures: int = 0
+_llm_cooldown_until: float = 0.0
+_llm_cooldown_reason: str = ""
+_llm_transient_failures: int = 0
 
 
-def claude_cooldown_remaining() -> float:
-    """Seconds until the Claude worker may run again (0 when not paused)."""
-    return max(0.0, _claude_cooldown_until - time.time())
+def llm_cooldown_remaining() -> float:
+    """Seconds until the Gemini worker may run again (0 when not paused)."""
+    return max(0.0, _llm_cooldown_until - time.time())
 
 
-def reset_claude_backoff() -> None:
+def reset_llm_backoff() -> None:
     """Forget any cooldown/backoff state (after a success, and in tests)."""
-    global _claude_cooldown_until, _claude_cooldown_reason, _claude_transient_failures
-    _claude_cooldown_until = 0.0
-    _claude_cooldown_reason = ""
-    _claude_transient_failures = 0
+    global _llm_cooldown_until, _llm_cooldown_reason, _llm_transient_failures
+    _llm_cooldown_until = 0.0
+    _llm_cooldown_reason = ""
+    _llm_transient_failures = 0
 
 
-def _pause_claude_worker(exc: Exception, feed_name: str) -> None:
-    """React to a systemic Claude failure: pause the worker, tell the operator once."""
-    global _claude_cooldown_until, _claude_cooldown_reason, _claude_transient_failures
-    already_paused = claude_cooldown_remaining() > 0
-    if isinstance(exc, ClaudeAuthError):
-        seconds = CLAUDE_AUTH_COOLDOWN_SECONDS
-        reason = "Claude CLI logged out"
-        if set_alert(CLAUDE_AUTH_ALERT_KEY, CLAUDE_AUTH_ALERT_MESSAGE):
-            log_activity(CLAUDE_AUTH_ALERT_MESSAGE, level="error")
-            logger.error("%s (%s)", CLAUDE_AUTH_ALERT_MESSAGE, exc)
+def _pause_llm_worker(exc: Exception, feed_name: str) -> None:
+    """React to a systemic Gemini failure: pause the worker, tell the operator once."""
+    global _llm_cooldown_until, _llm_cooldown_reason, _llm_transient_failures
+    already_paused = llm_cooldown_remaining() > 0
+    if isinstance(exc, LLMAuthError):
+        seconds = LLM_AUTH_COOLDOWN_SECONDS
+        reason = "Gemini API key rejected"
+        if set_alert(LLM_AUTH_ALERT_KEY, LLM_AUTH_ALERT_MESSAGE):
+            log_activity(LLM_AUTH_ALERT_MESSAGE, level="error")
+            logger.error("%s (%s)", LLM_AUTH_ALERT_MESSAGE, exc)
     else:
         # A batch of concurrent failures is one incident, not several.
         if not already_paused:
-            _claude_transient_failures += 1
-        idx = min(_claude_transient_failures, len(CLAUDE_TRANSIENT_BACKOFF_SECONDS)) - 1
-        seconds = CLAUDE_TRANSIENT_BACKOFF_SECONDS[max(idx, 0)]
+            _llm_transient_failures += 1
+        idx = min(_llm_transient_failures, len(LLM_TRANSIENT_BACKOFF_SECONDS)) - 1
+        seconds = LLM_TRANSIENT_BACKOFF_SECONDS[max(idx, 0)]
         reason = str(exc)[:80]
         if not already_paused:
-            log_activity(f"Claude paused {seconds // 60} min: {reason}", feed=feed_name, level="warning")
-            logger.warning("Claude worker paused for %ds after transient failure: %s", seconds, exc)
-    _claude_cooldown_until = max(_claude_cooldown_until, time.time() + seconds)
-    _claude_cooldown_reason = reason
+            log_activity(f"Gemini paused {seconds // 60} min: {reason}", feed=feed_name, level="warning")
+            logger.warning("Gemini worker paused for %ds after transient failure: %s", seconds, exc)
+    _llm_cooldown_until = max(_llm_cooldown_until, time.time() + seconds)
+    _llm_cooldown_reason = reason
 
 
-def _note_claude_success() -> None:
+def _note_llm_success() -> None:
     """A CLI run succeeded: lift any cooldown and clear the logged-out alert."""
-    reset_claude_backoff()
-    if clear_alert(CLAUDE_AUTH_ALERT_KEY):
-        log_activity("Claude CLI is working again", level="info")
-        logger.info("Claude CLI recovered; alert cleared")
+    reset_llm_backoff()
+    if clear_alert(LLM_AUTH_ALERT_KEY):
+        log_activity("Gemini API is working again", level="info")
+        logger.info("Gemini API recovered; alert cleared")
 
 
-_claude_lock = asyncio.Lock()
+_llm_lock = asyncio.Lock()
 
 
-async def process_claude(config: SiphonConfig, db: Database) -> None:
-    """Process episodes through Claude ad detection, up to claude_concurrency."""
-    if _claude_lock.locked():
-        logger.debug("process_claude already running, skipping")
+async def process_llm(config: SiphonConfig, db: Database) -> None:
+    """Process episodes through Gemini ad detection, up to llm_concurrency."""
+    if _llm_lock.locked():
+        logger.debug("process_llm already running, skipping")
         return
-    async with _claude_lock:
-        await _process_claude_inner(config, db)
+    async with _llm_lock:
+        await _process_llm_inner(config, db)
 
 
-async def _process_claude_inner(config: SiphonConfig, db: Database) -> None:
-    """Inner Claude processing — loops until queue empty or paused."""
-    concurrency = config.llm.claude_concurrency
+async def _process_llm_inner(config: SiphonConfig, db: Database) -> None:
+    """Inner Gemini processing — loops until queue empty or paused."""
+    concurrency = config.llm.llm_concurrency
 
     _attempted: set = set()
     while True:
         if check_paused():
-            log_activity("Paused — stopping Claude")
+            log_activity("Paused — stopping Gemini")
             return
 
-        remaining = claude_cooldown_remaining()
+        remaining = llm_cooldown_remaining()
         if remaining > 0:
-            logger.debug("Claude worker in cooldown for %.0fs more (%s)", remaining, _claude_cooldown_reason)
+            logger.debug("Gemini worker in cooldown for %.0fs more (%s)", remaining, _llm_cooldown_reason)
             return
 
         episodes = db.get_pending_claude(limit=concurrency)
@@ -1103,19 +1112,19 @@ async def _process_claude_inner(config: SiphonConfig, db: Database) -> None:
         for ep in episodes:
             async def _do(ep=ep):
                 async with sem:
-                    await _process_one_claude(ep, config, db)
+                    await _process_one_llm(ep, config, db)
             tasks.append(asyncio.create_task(_do()))
 
         if tasks:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for r in results:
                 if isinstance(r, Exception):
-                    logger.error("Claude task failed: %s", r)
+                    logger.error("Gemini task failed: %s", r)
 
 
-async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> None:
-    """Run Claude ad detection + ffmpeg cut on a single episode."""
-    from siphon.ad_detect import build_transcript_for_claude, detect_ads, filter_segments, resolve_prompt
+async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None:
+    """Run Gemini ad detection + ffmpeg cut on a single episode."""
+    from siphon.ad_detect import build_transcript_for_llm, detect_ads, filter_segments, resolve_api_key, resolve_prompt
     from siphon.cutter import cut_segments
 
     video_id = ep["video_id"]
@@ -1142,7 +1151,7 @@ async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> N
 
     resolved = resolve_feed(feed_config, config.defaults)
 
-    log_activity(f"Claude: processing {title[:50]}", feed=feed_name)
+    log_activity(f"Gemini: processing {title[:50]}", feed=feed_name)
     db.update_episode_status(video_id, feed_name, "pending_claude", llm_trim_status="pending")
     worker_start("claude")
 
@@ -1177,22 +1186,23 @@ async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> N
             )
             words = None
 
-        t0_claude = time.time()
+        t0_llm = time.time()
         loop = asyncio.get_event_loop()
 
         prompt = resolve_prompt(resolved, config.llm)
         raw_result = await loop.run_in_executor(
             None, detect_ads,
-            transcript_text, prompt, config.llm.claude_model,
-            config.llm.claude_effort, words, transcript.get("segments"),
+            transcript_text, prompt, config.llm.gemini_model,
+            config.llm.gemini_thinking_level, words, transcript.get("segments"),
             title, resolved.display_name or feed_name,
+            resolve_api_key(config.llm),
         )
 
-        claude_duration = time.time() - t0_claude
-        _note_claude_success()
+        claude_duration = time.time() - t0_llm
+        _note_llm_success()
 
         all_segments = raw_result.get("segments", [])
-        logger.info("Claude detected %d potential ad segments", len(all_segments))
+        logger.info("Gemini detected %d potential ad segments", len(all_segments))
 
         # Filter
         high_confidence, marginal = filter_segments(
@@ -1266,27 +1276,27 @@ async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> N
         db.update_episode_status(video_id, feed_name, "done", **update_kwargs)
 
         cuts = len(high_confidence)
-        _fmt_claude = _format_duration(claude_duration)
+        _fmt_llm = _format_duration(claude_duration)
         _fmt_ffmpeg = _format_duration(ffmpeg_duration) if ffmpeg_duration > 0 else "0:00"
-        log_activity(f"Claude: {cuts} cuts ({_fmt_claude})", feed=feed_name)
+        log_activity(f"Gemini: {cuts} cuts ({_fmt_llm})", feed=feed_name)
         if ffmpeg_duration > 0:
             log_activity(f"ffmpeg: cut applied ({_fmt_ffmpeg})", feed=feed_name)
 
-    except (ClaudeAuthError, ClaudeTransientError) as exc:
+    except (LLMAuthError, LLMTransientError) as exc:
         # Systemic, not this episode's fault: leave it queued with its retry
         # count untouched and pause the worker instead.
-        logger.error("Claude unavailable for %s/%s (%s): %s", feed_name, video_id, type(exc).__name__, exc)
+        logger.error("Gemini unavailable for %s/%s (%s): %s", feed_name, video_id, type(exc).__name__, exc)
         db.update_episode_status(
             video_id, feed_name, "pending_claude",
             llm_trim_status="error",
             llm_segments_json=json.dumps({"error": str(exc)}),
         )
-        _pause_claude_worker(exc, feed_name)
+        _pause_llm_worker(exc, feed_name)
     except Exception as exc:
         # Full traceback to the file log — the exception type pins down whether
-        # the Claude CLI subprocess failed to spawn, timed out, or returned junk.
-        logger.exception("Claude failed for %s/%s", feed_name, video_id)
-        log_activity(f"Claude failed: {str(exc)[:80]}", feed=feed_name, level="error")
+        # the Gemini request failed or returned junk.
+        logger.exception("Gemini failed for %s/%s", feed_name, video_id)
+        log_activity(f"Gemini failed: {str(exc)[:80]}", feed=feed_name, level="error")
         new_retry = retry_count + 1
         if new_retry >= 3:
             # Clean up transcript file on give-up
@@ -1298,9 +1308,9 @@ async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> N
                 video_id, feed_name, "done",
                 llm_trim_status="skipped",
                 llm_retry_count=new_retry,
-                error=f"Claude skipped after {new_retry} failures: {exc}",
+                error=f"Gemini skipped after {new_retry} failures: {exc}",
             )
-            log_activity(f"Claude: skipped after {new_retry} failures", feed=feed_name, level="warning")
+            log_activity(f"Gemini: skipped after {new_retry} failures", feed=feed_name, level="warning")
         else:
             db.update_episode_status(
                 video_id, feed_name, "pending_claude",
@@ -1308,7 +1318,7 @@ async def _process_one_claude(ep: dict, config: SiphonConfig, db: Database) -> N
                 llm_segments_json=json.dumps({"error": str(exc)}),
                 llm_retry_count=new_retry,
             )
-            log_activity(f"Claude: failed (attempt {new_retry}/3)", feed=feed_name, level="error")
+            log_activity(f"Gemini: failed (attempt {new_retry}/3)", feed=feed_name, level="error")
     finally:
         worker_done("claude")
 

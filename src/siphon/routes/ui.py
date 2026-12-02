@@ -238,8 +238,8 @@ def _get_feed_display(request: Request) -> list[dict]:
             "date_cutoff": resolved.date_cutoff,
             "title_exclude": resolved.title_exclude,
             "llm_trim": resolved.llm_trim,
-            "claude_prompt_extra": resolved.claude_prompt_extra,
-            "claude_prompt_override": resolved.claude_prompt_override,
+            "prompt_extra": resolved.prompt_extra,
+            "prompt_override": resolved.prompt_override,
             "display_name": resolved.display_name,
             "pc_url": resolved.pc_url,
             "image_url": db_feed.get("image_url"),
@@ -626,7 +626,7 @@ def _compute_insights(db: Database, config) -> dict:
             "size_display": f"{total_gb} GB",
         })
 
-    # Longest processing (top 3 episodes by whisper+claude time)
+    # Longest processing (top 3 episodes by whisper+LLM time)
     proc_rows = db.conn.execute(
         "SELECT feed_name, title, "
         "  COALESCE(whisper_duration_seconds, 0) + COALESCE(claude_duration_seconds, 0) as total_time "
@@ -936,8 +936,8 @@ async def add_feed_submit(
     llm_trim: str = Form(""),
     date_cutoff: str = Form(""),
     title_exclude: str = Form(""),
-    claude_prompt_extra: str = Form(""),
-    claude_prompt_override: str = Form(""),
+    prompt_extra: str = Form(""),
+    prompt_override: str = Form(""),
     display_name: str = Form(""),
     pc_url: str = Form(""),
 ):
@@ -993,10 +993,10 @@ async def add_feed_submit(
         feed_data["date_cutoff"] = _normalize_date_cutoff(date_cutoff)
     if title_exclude:
         feed_data["title_exclude"] = [t.strip() for t in title_exclude.split(",") if t.strip()]
-    if claude_prompt_extra:
-        feed_data["claude_prompt_extra"] = claude_prompt_extra
-    if claude_prompt_override:
-        feed_data["claude_prompt_override"] = claude_prompt_override
+    if prompt_extra:
+        feed_data["prompt_extra"] = prompt_extra
+    if prompt_override:
+        feed_data["prompt_override"] = prompt_override
     if display_name:
         feed_data["display_name"] = display_name
     if pc_url:
@@ -1031,8 +1031,8 @@ async def feed_action(
     llm_trim: str = Form("false"),
     date_cutoff: str = Form(""),
     title_exclude: str = Form(""),
-    claude_prompt_extra: str = Form(""),
-    claude_prompt_override: str = Form(""),
+    prompt_extra: str = Form(""),
+    prompt_override: str = Form(""),
     display_name: str = Form(""),
     pc_url: str = Form(""),
     new_name: str = Form(""),
@@ -1045,8 +1045,8 @@ async def feed_action(
             request, config, db, feed_name, mode, quality, sponsorblock,
             sponsorblock_categories, sponsorblock_delay_minutes,
             block_shorts, min_duration_seconds,
-            llm_trim, date_cutoff, title_exclude, claude_prompt_extra,
-            claude_prompt_override, display_name, pc_url,
+            llm_trim, date_cutoff, title_exclude, prompt_extra,
+            prompt_override, display_name, pc_url,
         )
     elif action == "rename":
         return _do_rename(request, config, db, feed_name, new_name)
@@ -1061,8 +1061,8 @@ async def feed_action(
 def _do_update(request, config, db, feed_name, mode, quality, sponsorblock,
                sponsorblock_categories, sponsorblock_delay_minutes,
                block_shorts, min_duration_seconds,
-               llm_trim, date_cutoff, title_exclude, claude_prompt_extra,
-               claude_prompt_override, display_name, pc_url=""):
+               llm_trim, date_cutoff, title_exclude, prompt_extra,
+               prompt_override, display_name, pc_url=""):
     defaults = config.defaults
     for i, fc in enumerate(config.feeds):
         if fc.name == feed_name:
@@ -1102,10 +1102,10 @@ def _do_update(request, config, db, feed_name, mode, quality, sponsorblock,
                 update["date_cutoff"] = _normalize_date_cutoff(date_cutoff)
             if parsed_title_exclude:
                 update["title_exclude"] = parsed_title_exclude
-            if claude_prompt_extra:
-                update["claude_prompt_extra"] = claude_prompt_extra
-            if claude_prompt_override:
-                update["claude_prompt_override"] = claude_prompt_override
+            if prompt_extra:
+                update["prompt_extra"] = prompt_extra
+            if prompt_override:
+                update["prompt_override"] = prompt_override
             if display_name:
                 update["display_name"] = display_name
             if pc_url:

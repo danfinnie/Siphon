@@ -103,7 +103,7 @@ class TestAddFeed:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         }, follow_redirects=False)
         assert resp.status_code == 303
 
@@ -121,7 +121,7 @@ class TestAddFeed:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "120",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         }, follow_redirects=False)
         assert resp.status_code == 303
 
@@ -139,7 +139,7 @@ class TestAddFeed:
             "date_cutoff": "20240101",
             "sponsorblock_delay_minutes": "",
             "title_exclude": "bonus, trailer",
-            "claude_prompt_extra": "Remove Discord promos.",
+            "prompt_extra": "Remove Discord promos.",
         }, follow_redirects=False)
         assert resp.status_code == 303
 
@@ -149,7 +149,7 @@ class TestAddFeed:
         assert feed.llm_trim is True
         assert feed.date_cutoff == "20240101"
         assert feed.title_exclude == ["bonus", "trailer"]
-        assert feed.claude_prompt_extra == "Remove Discord promos."
+        assert feed.prompt_extra == "Remove Discord promos."
 
     async def test_add_duplicate_name_rejected(self, client):
         resp = await client.post("/ui/add", data={
@@ -162,7 +162,7 @@ class TestAddFeed:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         })
         assert resp.status_code == 200
         assert "already exists" in resp.text
@@ -178,7 +178,7 @@ class TestAddFeed:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         }, follow_redirects=False)
         assert resp.status_code == 303
 
@@ -200,7 +200,7 @@ class TestFeedActions:
             "date_cutoff": "20240601",
             "sponsorblock_delay_minutes": "0",
             "title_exclude": "live, #shorts",
-            "claude_prompt_extra": "Extra stuff",
+            "prompt_extra": "Extra stuff",
         }, follow_redirects=False)
         assert resp.status_code == 303
 
@@ -216,7 +216,7 @@ class TestFeedActions:
             "name": "delete-me",
             "type": "youtube",
             "mode": "", "quality": "", "llm_trim": "", "date_cutoff": "",
-            "sponsorblock_delay_minutes": "", "title_exclude": "", "claude_prompt_extra": "",
+            "sponsorblock_delay_minutes": "", "title_exclude": "", "prompt_extra": "",
         }, follow_redirects=False)
 
         resp = await client.post("/ui/feed-action", data={
@@ -496,7 +496,7 @@ class TestHtmxActions:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         }, headers=HTMX_HEADERS, follow_redirects=False)
         assert resp.headers.get("HX-Redirect") == "/ui/feeds"
 
@@ -513,7 +513,7 @@ class TestHtmxActions:
             "date_cutoff": "",
             "sponsorblock_delay_minutes": "0",
             "title_exclude": "",
-            "claude_prompt_extra": "",
+            "prompt_extra": "",
         }, headers=HTMX_HEADERS, follow_redirects=False)
         assert resp.status_code == 200
         assert "test-feed" in resp.text
@@ -527,7 +527,7 @@ class TestHtmxActions:
             "name": "to-delete",
             "mode": "", "quality": "", "llm_trim": "",
             "date_cutoff": "", "sponsorblock_delay_minutes": "",
-            "title_exclude": "", "claude_prompt_extra": "",
+            "title_exclude": "", "prompt_extra": "",
         }, follow_redirects=False)
 
         resp = await client.post("/ui/feed-action", data={

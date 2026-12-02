@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -69,6 +70,13 @@ def validate_file(file_path: str) -> bool:
 
 
 _THUMBNAIL_CODECS = {"png", "mjpeg", "bmp", "gif", "tiff", "webp"}
+
+# Input options for ffmpeg runs that stream-copy whole files.  A cover image
+# demoted to a regular track by a stream-copy cut puts several ~1 MB PNG
+# frames at the head of the file; with ffmpeg's default 5 MB probe budget the
+# real streams were never examined (output failed with "dimensions not set",
+# or ffmpeg picked the cover over the video).
+_PROBE_ARGS = ["-probesize", "100M", "-analyzeduration", "100M"]
 
 
 def has_real_video_stream(file_path: str) -> bool:
@@ -139,23 +147,42 @@ def normalize_timestamps(file_path: str) -> bool:
 
     logger.info("Normalizing timestamps for %s (non-zero start detected)", file_path)
 
+    # Streams are mapped explicitly: audio, real video and proper cover art.
+    # Left to choose, ffmpeg keeps one video stream by its own ranking, and a
+    # cover image that had lost its attached-pic flag in a stream-copy cut
+    # (several ~1 MB PNG frames at the head of the file, using up ffmpeg's
+    # probe budget) outranked the real video -- the result was an mp4 holding
+    # only the thumbnail and the audio.  Such a demoted cover track is dropped
+    # here; it is garbage, and copying it fails ("dimensions not set").
+    streams = _probe_streams(file_path)
+    maps = [
+        arg for s in streams
+        if s.get("codec_type") == "audio" or _is_real_video(s) or _is_cover_art(s)
+        for arg in ("-map", f"0:{s['index']}")
+    ]
+
     ext = os.path.splitext(file_path)[1]
     with tempfile.TemporaryDirectory() as tmpdir:
         temp_output = os.path.join(tmpdir, f"normalized{ext}")
         cmd = [
-            "ffmpeg", "-y",
-            "-i", file_path,
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            *_PROBE_ARGS, "-i", file_path,
+            *maps,
             "-c", "copy",
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if result.returncode != 0:
-            logger.warning("Timestamp normalization failed: %s", result.stderr[:200])
+            logger.warning("Timestamp normalization failed: %s", result.stderr[-300:])
             return False
 
         if not validate_file(temp_output):
             logger.warning("Normalized file failed validation, keeping original")
+            return False
+
+        if has_real_video_stream(file_path) and not has_real_video_stream(temp_output):
+            logger.warning("Normalized file lost its video stream, keeping original: %s", file_path)
             return False
 
         import shutil
@@ -164,37 +191,86 @@ def normalize_timestamps(file_path: str) -> bool:
         return True
 
 
-def merge_segments(
+# Keep-ranges shorter than this are removed together with the cuts around
+# them.  Claude's ad segments often abut with ~20 ms gaps (Whisper segment
+# boundaries), and stream copy cannot produce a usable piece that short (an
+# MP3 piece came out empty and broke the concat).  Longer pieces that still
+# contain no video keyframe come out audio-only; cut_segments drops those
+# after checking each piece's streams.
+MIN_KEEP_SECONDS = 1.0
+
+
+def _probe_streams(file_path: str) -> list[dict]:
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=index,codec_type,codec_name:stream_disposition=attached_pic",
+        "-of", "json",
+        file_path,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {file_path}: {result.stderr[-300:]}")
+    return json.loads(result.stdout or "{}").get("streams", [])
+
+
+def _is_real_video(stream: dict) -> bool:
+    return (
+        stream.get("codec_type") == "video"
+        and (stream.get("codec_name") or "").lower() not in _THUMBNAIL_CODECS
+        and not (stream.get("disposition") or {}).get("attached_pic")
+    )
+
+
+def _is_cover_art(stream: dict) -> bool:
+    return stream.get("codec_type") == "video" and bool((stream.get("disposition") or {}).get("attached_pic"))
+
+
+def _content_streams(file_path: str) -> list[dict]:
+    """Audio streams and real video streams -- no cover art, data or text tracks."""
+    return [s for s in _probe_streams(file_path) if s.get("codec_type") == "audio" or _is_real_video(s)]
+
+
+def _stream_signature(streams: list[dict]) -> list[str]:
+    return sorted(s.get("codec_type", "") for s in streams)
+
+
+def _keep_ranges(
     segments: list[dict],
-    max_gap: float = 0.0,
-    total_duration: float | None = None,
-) -> list[dict]:
-    """Sort cut segments and merge any that overlap or sit close together.
+    total_duration: float,
+    merge_gap: float = 0.0,
+) -> tuple[int, list[tuple[float, float]]]:
+    """Invert cut segments into keep-ranges.
 
-    Two segments are merged when the gap between the end of one and the start
-    of the next is at most ``max_gap`` seconds. This keeps a sliver of audio
-    from being left between back-to-back ads.
+    A stretch of content between two cuts (or between a cut and the start or
+    end of the file) is cut too when it is shorter than MIN_KEEP_SECONDS
+    (stream copy can't produce it) or no longer than ``merge_gap`` seconds
+    (a sliver of audio between back-to-back ads).  ``merge_gap`` of 0 leaves
+    only the MIN_KEEP_SECONDS floor.
 
-    The same rule applies at the file edges: a first cut starting within
-    ``max_gap`` seconds of 0 is extended back to 0, and when
-    ``total_duration`` is given, a last cut ending within ``max_gap`` seconds
-    of it is extended to the end.
-
-    Returns new ``{"start", "end"}`` dicts; the input list is not modified.
+    Returns ``(number_of_merged_cuts, keep_ranges)``.
     """
-    max_gap = max(0.0, max_gap or 0.0)
-    merged: list[dict] = []
+    merge_gap = max(0.0, float(merge_gap or 0.0))
+
+    def too_short(length: float) -> bool:
+        return length < MIN_KEEP_SECONDS or length <= merge_gap
+
+    merged: list[list[float]] = []
     for seg in sorted(segments, key=lambda s: s["start"]):
-        if merged and seg["start"] - merged[-1]["end"] <= max_gap:
-            merged[-1]["end"] = max(merged[-1]["end"], seg["end"])
+        start, end = float(seg["start"]), float(seg["end"])
+        if merged and too_short(start - merged[-1][1]):
+            merged[-1][1] = max(merged[-1][1], end)
         else:
-            merged.append({"start": seg["start"], "end": seg["end"]})
-    if merged and max_gap > 0:
-        if merged[0]["start"] <= max_gap:
-            merged[0]["start"] = 0.0
-        if total_duration is not None and total_duration - merged[-1]["end"] <= max_gap:
-            merged[-1]["end"] = max(merged[-1]["end"], total_duration)
-    return merged
+            merged.append([start, end])
+
+    keep: list[tuple[float, float]] = []
+    prev_end = 0.0
+    for start, end in merged:
+        if not too_short(start - prev_end):
+            keep.append((prev_end, start))
+        prev_end = max(prev_end, end)
+    if not too_short(total_duration - prev_end):
+        keep.append((prev_end, total_duration))
+    return len(merged), keep
 
 
 def cut_segments(
@@ -206,14 +282,18 @@ def cut_segments(
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
     Segments are the parts to REMOVE. This function inverts them to get
-    keep-ranges, then concatenates those ranges.
+    keep-ranges, then concatenates those ranges (stream copy).  Only audio
+    and real video streams are carried over: an embedded cover image would
+    otherwise be copied into every piece and come out as a multi-frame video
+    track.
 
-    Writes to a temp file first and validates before replacing the original.
-    If validation fails, the original file is preserved.
+    Writes to a temp file first and validates it (playable, expected
+    duration, video still present) before replacing the original.  If
+    validation fails, the original file is preserved.
 
-    Segments separated by ``merge_gap`` seconds or less are merged into a
-    single cut, and cuts within ``merge_gap`` of the start or end of the file
-    are extended to it (see ``merge_segments``).
+    Content left between cuts that is ``merge_gap`` seconds or shorter is cut
+    along with them (see ``_keep_ranges``), so back-to-back ads don't leave a
+    sliver of audio behind.
 
     If output_path is None, overwrites the input file.
     Returns the final output path.
@@ -222,21 +302,8 @@ def cut_segments(
         logger.info("No segments to cut, skipping")
         return input_path
 
-    # Get total duration
     total_duration = get_duration(input_path)
-
-    # Sort segments by start time and merge overlaps / near-adjacent cuts
-    merged = merge_segments(segments, max_gap=merge_gap, total_duration=total_duration)
-
-    # Invert to get keep ranges
-    keep_ranges = []
-    prev_end = 0.0
-    for seg in merged:
-        if seg["start"] > prev_end:
-            keep_ranges.append((prev_end, seg["start"]))
-        prev_end = seg["end"]
-    if prev_end < total_duration:
-        keep_ranges.append((prev_end, total_duration))
+    n_cuts, keep_ranges = _keep_ranges(segments, total_duration, merge_gap)
 
     if not keep_ranges:
         logger.warning("All content would be cut — skipping")
@@ -244,30 +311,53 @@ def cut_segments(
 
     logger.info(
         "Cutting %d segments from %s, keeping %d ranges",
-        len(merged), input_path, len(keep_ranges),
+        n_cuts, input_path, len(keep_ranges),
     )
 
     ext = os.path.splitext(input_path)[1]
+    content = _content_streams(input_path)
+    if not content:
+        raise RuntimeError(f"No audio or video streams found in {input_path}")
+    expected_signature = _stream_signature(content)
+    maps = [arg for s in content for arg in ("-map", f"0:{s['index']}")]
 
     # Use temp dir for intermediate files
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create individual segment files
         segment_files = []
+        kept_duration = 0.0
         for i, (start, end) in enumerate(keep_ranges):
             seg_path = os.path.join(tmpdir, f"seg_{i:04d}{ext}")
             cmd = [
-                "ffmpeg", "-y",
-                "-i", input_path,
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                *_PROBE_ARGS, "-i", input_path,
                 "-ss", str(start),
                 "-to", str(end),
+                *maps,
+                # Chapter markers describe the uncut timeline; they would also
+                # be written into each piece as an extra text track.
+                "-map_chapters", "-1",
                 "-c", "copy",
                 seg_path,
             ]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             if result.returncode != 0:
-                logger.error("ffmpeg segment extraction failed: %s", result.stderr[:300])
+                logger.error("ffmpeg segment extraction failed: %s", result.stderr[-300:])
                 raise RuntimeError(f"ffmpeg segment extraction failed for range {start}-{end}")
+            # Every piece must carry the same streams or the concat demuxer
+            # mismatches them; a piece with no video keyframe has no video.
+            seg_signature = _stream_signature(_content_streams(seg_path))
+            if seg_signature != expected_signature:
+                logger.warning(
+                    "Dropping %.1fs piece %.1f-%.1f of %s: streams %s, expected %s",
+                    end - start, start, end, input_path, seg_signature, expected_signature,
+                )
+                continue
             segment_files.append(seg_path)
+            kept_duration += end - start
+
+        if not segment_files:
+            raise RuntimeError(f"No usable pieces left after cutting {input_path}")
 
         # Create concat list file
         list_path = os.path.join(tmpdir, "concat.txt")
@@ -280,22 +370,30 @@ def cut_segments(
         # Concat to temp file (not directly to output)
         temp_output = os.path.join(tmpdir, f"output{ext}")
         cmd = [
-            "ffmpeg", "-y",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "concat",
             "-safe", "0",
             "-i", list_path,
+            "-map", "0",
             "-c", "copy",
             "-avoid_negative_ts", "make_zero",
             temp_output,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if result.returncode != 0:
-            logger.error("ffmpeg concat failed: %s", result.stderr[:300])
-            raise RuntimeError(f"ffmpeg concat failed: {result.stderr[:300]}")
+            logger.error("ffmpeg concat failed: %s", result.stderr[-300:])
+            raise RuntimeError(f"ffmpeg concat failed: {result.stderr[-300:]}")
 
         # Validate the output before replacing the original
         if not validate_file(temp_output):
             raise RuntimeError(f"Cut output failed validation for {input_path}")
+        out_duration = get_duration(temp_output)
+        if abs(out_duration - kept_duration) > max(5.0, 0.02 * kept_duration):
+            raise RuntimeError(
+                f"Cut output is {out_duration:.1f}s, expected {kept_duration:.1f}s for {input_path}"
+            )
+        if "video" in expected_signature and not has_real_video_stream(temp_output):
+            raise RuntimeError(f"Cut output lost its video stream for {input_path}")
 
         # Move validated output to final destination
         import shutil

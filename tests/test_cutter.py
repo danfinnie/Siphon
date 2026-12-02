@@ -590,6 +590,25 @@ class TestNormalizeTimestampsIntegration:
         assert _streams(src) == [("video", "mpeg4", 0), ("audio", "aac", 0), ("video", "png", 1)]
 
 
+
+@needs_ffmpeg
+class TestMisprobedPieces:
+    def test_a_piece_ffprobe_cannot_identify_is_never_dropped_silently(self, tmp_path):
+        """ffmpeg 6.1 guesses some stream-copied pieces of this pure tone to be VVC video.
+        Such a piece used to be dropped as streamless, silently losing 20 s of the episode.
+        Now the cut either comes out whole or fails (and the pipeline serves it uncut)."""
+        src = str(tmp_path / "ep.mp3")
+        _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=40",
+                "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", src)
+        out = str(tmp_path / "out.mp3")
+        try:
+            cut_segments(src, [{"start": 12, "end": 20}], output_path=out)
+        except RuntimeError:
+            assert not os.path.exists(out)
+        else:
+            assert get_duration(out) == pytest.approx(32, abs=0.3)
+
+
 def _tone_power(path, start, length, freq):
     """Power of one frequency in a slice of the file (Goertzel); decodes with ffmpeg."""
     raw = subprocess.run(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 
@@ -200,9 +201,10 @@ def normalize_timestamps(file_path: str) -> bool:
 MIN_KEEP_SECONDS = 1.0
 
 
-def _probe_streams(file_path: str) -> list[dict]:
+def _probe_streams(file_path: str, fmt: str | None = None) -> list[dict]:
     cmd = [
         "ffprobe", "-v", "error",
+        *(["-f", fmt] if fmt else []),
         "-show_entries", "stream=index,codec_type,codec_name:stream_disposition=attached_pic",
         "-of", "json",
         file_path,
@@ -225,9 +227,21 @@ def _is_cover_art(stream: dict) -> bool:
     return stream.get("codec_type") == "video" and bool((stream.get("disposition") or {}).get("attached_pic"))
 
 
-def _content_streams(file_path: str) -> list[dict]:
+def _content_streams(file_path: str, fmt: str | None = None) -> list[dict]:
     """Audio streams and real video streams -- no cover art, data or text tracks."""
-    return [s for s in _probe_streams(file_path) if s.get("codec_type") == "audio" or _is_real_video(s)]
+    return [s for s in _probe_streams(file_path, fmt) if s.get("codec_type") == "audio" or _is_real_video(s)]
+
+
+def _container_format(file_path: str) -> str | None:
+    """The demuxer ffprobe picked for ``file_path`` (e.g. ``mp3``, ``mov``), or None."""
+    cmd = ["ffprobe", "-v", "error", "-show_entries", "format=format_name", "-of", "csv=p=0", file_path]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = result.stdout if result.returncode == 0 and isinstance(result.stdout, str) else ""
+    name = out.strip().split(",")[0]
+    return name if re.fullmatch(r"\w+", name) else None
 
 
 def _stream_signature(streams: list[dict]) -> list[str]:
@@ -406,6 +420,10 @@ def cut_segments(
 
     ext = os.path.splitext(input_path)[1]
     content = _content_streams(input_path)
+    # Probe the pieces as the same container as the source. A stream-copied piece has no
+    # header for ffprobe to go on, and ffmpeg 6.1 has guessed an mp3 piece to be VVC video,
+    # which got the piece dropped as streamless.
+    source_format = _container_format(input_path)
     if not content:
         raise RuntimeError(f"No audio or video streams found in {input_path}")
     expected_signature = _stream_signature(content)
@@ -446,7 +464,7 @@ def cut_segments(
                 raise RuntimeError(f"ffmpeg segment extraction failed for range {start}-{end}")
             # Every piece must carry the same streams or the concat demuxer
             # mismatches them; a piece with no video keyframe has no video.
-            seg_signature = _stream_signature(_content_streams(seg_path))
+            seg_signature = _stream_signature(_content_streams(seg_path, source_format))
             if seg_signature != expected_signature:
                 logger.warning(
                     "Dropping %.1fs piece %.1f-%.1f of %s: streams %s, expected %s",

@@ -9,7 +9,7 @@ import pytest
 
 from siphon.config import CookiesConfig, ResolvedFeed
 from siphon.downloader import (
-    DEFAULT_PLAYER_CLIENTS,
+    _SponsorBlockReport,
     build_download_opts,
     build_extract_opts,
     download_video,
@@ -129,13 +129,42 @@ class TestBuildDownloadOptsVideo:
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
         opts = build_download_opts(video_feed, cookies, "/tmp/dl")
-        assert opts["format"] == "bestvideo[height<=1080]+bestaudio/best[height<=1080][vcodec!=none]"
+        assert opts["format"] == (
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080][vcodec!=none][height>360]"
+        )
 
     def test_format_string_max_quality(
         self, max_quality_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
         opts = build_download_opts(max_quality_feed, cookies, "/tmp/dl")
-        assert opts["format"] == "bestvideo+bestaudio/best[vcodec!=none]"
+        assert opts["format"] == "bestvideo+bestaudio/best[vcodec!=none][height>360]"
+
+    def test_low_quality_cap_has_no_muxed_floor(
+        self, video_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        feed = video_feed.model_copy(update={"quality": 360})
+        opts = build_download_opts(feed, cookies, "/tmp/dl")
+        assert opts["format"] == "bestvideo[height<=360]+bestaudio/best[height<=360][vcodec!=none]"
+
+    def test_muxed_fallback_rejects_sabr_only_format_18(
+        self, max_quality_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        """A client reduced to SABR-only streaming offers nothing but the 360p
+        progressive format 18 -- that must fail (and retry anonymously), not
+        silently produce a 360p download."""
+        import yt_dlp
+
+        opts = build_download_opts(max_quality_feed, cookies, "/tmp/dl")
+        fmt18 = {"format_id": "18", "ext": "mp4", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2",
+                 "height": 360, "width": 640, "url": "http://x/18", "protocol": "https"}
+        hls = {"format_id": "96", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
+               "height": 1080, "width": 1920, "url": "http://x/96", "protocol": "m3u8_native"}
+        with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+            select = ydl.build_format_selector(opts["format"])
+            ctx = {"formats": [fmt18], "incomplete_formats": False, "has_merged_format": True}
+            assert list(select(ctx)) == []
+            ctx = {"formats": [fmt18, hls], "incomplete_formats": False, "has_merged_format": True}
+            assert [f["format_id"] for f in select(ctx)] == ["96"]
 
     def test_merge_output_format(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
@@ -154,7 +183,9 @@ class TestBuildDownloadOptsVideo:
     ) -> None:
         opts = build_download_opts(video_feed, cookies, "/tmp/dl")
         assert opts["quiet"] is True
-        assert opts["no_warnings"] is True
+        assert opts["no_warnings"] is False  # warnings go to Siphon's log via the logger
+        assert opts["logger"] is not None
+        assert opts["overwrites"] is True  # never reuse a leftover file from a failed attempt
         assert opts["writethumbnail"] is True
         assert opts["cookiesfrombrowser"] == ("firefox",)
 
@@ -221,7 +252,26 @@ class TestBuildDownloadOptsSponsorblock:
             if pp["key"] == "ModifyChapters"
         )
         assert mc["remove_sponsor_segments"] == ["sponsor", "selfpromo"]
-        assert mc["force_keyframes"] is True
+        assert mc["force_keyframes"] is False
+
+    def test_sponsorblock_cuts_before_metadata_and_thumbnail(
+        self, sponsorblock_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        """Cutting after EmbedThumbnail turned the cover art into a regular
+        video track; yt-dlp's own CLI cuts first."""
+        opts = build_download_opts(sponsorblock_feed, cookies, "/tmp/dl")
+        keys = [pp["key"] for pp in opts["postprocessors"]]
+        assert keys == ["SponsorBlock", "ModifyChapters", "FFmpegMetadata", "EmbedThumbnail"]
+
+    def test_audio_mode_extracts_before_cutting(
+        self, audio_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        feed = audio_feed.model_copy(update={"sponsorblock": True})
+        opts = build_download_opts(feed, cookies, "/tmp/dl")
+        keys = [pp["key"] for pp in opts["postprocessors"]]
+        assert keys == [
+            "FFmpegExtractAudio", "SponsorBlock", "ModifyChapters", "FFmpegMetadata", "EmbedThumbnail",
+        ]
 
     def test_sponsorblock_disabled(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
@@ -363,41 +413,35 @@ class TestFindDownloadedFile:
 # ---------------------------------------------------------------------------
 
 class TestPlayerClients:
-    def test_default_clients_pinned_when_cookies_used(
+    def test_client_choice_left_to_ytdlp_by_default(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
         opts = build_download_opts(video_feed, cookies, "/tmp/dl")
         assert opts["cookiesfrombrowser"] == ("firefox",)
-        assert opts["extractor_args"] == {
-            "youtube": {"player_client": list(DEFAULT_PLAYER_CLIENTS)}
-        }
+        assert "extractor_args" not in opts
 
-    def test_default_clients_avoid_clients_youtube_rejects(self) -> None:
-        # web_creator 403s without a PO token; web is SABR-only (360p format 18)
-        assert DEFAULT_PLAYER_CLIENTS[0] == "web_embedded"
-        assert "web_creator" not in DEFAULT_PLAYER_CLIENTS
-        assert "web" not in DEFAULT_PLAYER_CLIENTS
-
-    def test_override_replaces_default_clients(
+    def test_configured_clients_are_pinned(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
         opts = build_download_opts(video_feed, cookies, "/tmp/dl", ["tv", "mweb"])
         assert opts["extractor_args"]["youtube"]["player_client"] == ["tv", "mweb"]
 
-    def test_empty_override_falls_back_to_default(
+    def test_empty_override_leaves_choice_to_ytdlp(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
         opts = build_download_opts(video_feed, cookies, "/tmp/dl", [])
-        assert opts["extractor_args"]["youtube"]["player_client"] == list(DEFAULT_PLAYER_CLIENTS)
+        assert "extractor_args" not in opts
 
-    def test_anonymous_opts_leave_client_choice_to_ytdlp(
+    def test_anonymous_opts_never_pin_clients(
         self, video_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
-        opts = build_download_opts(video_feed, cookies, "/tmp/dl", use_cookies=False)
+        opts = build_download_opts(video_feed, cookies, "/tmp/dl", ["tv"], use_cookies=False)
         assert "cookiesfrombrowser" not in opts
         assert "extractor_args" not in opts
         # Everything else is unchanged
-        assert opts["format"] == "bestvideo[height<=1080]+bestaudio/best[height<=1080][vcodec!=none]"
+        assert opts["format"] == (
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080][vcodec!=none][height>360]"
+        )
         assert opts["outtmpl"] == "/tmp/dl/testfeed/%(id)s.%(ext)s"
 
 
@@ -437,7 +481,6 @@ class TestDownloadVideoFallbacks:
         assert result["id"] == "abc123"
         first_opts, second_opts = (c.args[0] for c in mock_ydl_cls.call_args_list)
         assert first_opts["cookiesfrombrowser"] == ("firefox",)
-        assert first_opts["extractor_args"]["youtube"]["player_client"] == list(DEFAULT_PLAYER_CLIENTS)
         assert "cookiesfrombrowser" not in second_opts
         assert "extractor_args" not in second_opts
         anon.extract_info.assert_called_once_with("https://youtu.be/abc123", download=True)
@@ -505,32 +548,13 @@ class TestDownloadVideoFallbacks:
         assert str(excinfo.value) == err
 
     @patch("siphon.downloader.yt_dlp.YoutubeDL")
-    def test_postprocessing_failure_retries_with_stream_copy_keeping_cookies(
+    def test_postprocessing_failure_is_not_rerun_on_the_same_file(
         self, mock_ydl_cls: MagicMock, sponsorblock_feed: ResolvedFeed, cookies: CookiesConfig
     ) -> None:
-        import yt_dlp.utils
-
-        keyframes, stream_copy = MagicMock(), MagicMock()
-        keyframes.extract_info.side_effect = yt_dlp.utils.DownloadError(
-            "ERROR: Postprocessing: Conversion failed!"
-        )
-        stream_copy.extract_info.return_value = {"id": "abc123"}
-        _ydl_factory(mock_ydl_cls, keyframes, stream_copy)
-
-        result = download_video("https://youtu.be/abc123", sponsorblock_feed, cookies, "/tmp/dl")
-
-        assert result["id"] == "abc123"
-        first_opts, second_opts = (c.args[0] for c in mock_ydl_cls.call_args_list)
-        modify = [pp for pp in second_opts["postprocessors"] if pp["key"] == "ModifyChapters"]
-        assert modify and modify[0]["force_keyframes"] is False
-        # The download itself worked, so no anonymous retry happens
-        assert second_opts["cookiesfrombrowser"] == ("firefox",)
-        assert mock_ydl_cls.call_count == 2
-
-    @patch("siphon.downloader.yt_dlp.YoutubeDL")
-    def test_postprocessing_error_without_sponsorblock_goes_straight_to_anonymous_retry(
-        self, mock_ydl_cls: MagicMock, video_feed: ResolvedFeed, cookies: CookiesConfig
-    ) -> None:
+        """The old force_keyframes -> stream-copy rerun reused the file on disk,
+        which made ModifyChapters' strict duration check fail every retry of a
+        livestream VOD.  A failure now goes straight to the anonymous retry,
+        which downloads afresh (overwrites=True)."""
         import yt_dlp.utils
 
         authed, anon = MagicMock(), MagicMock()
@@ -540,10 +564,71 @@ class TestDownloadVideoFallbacks:
         anon.extract_info.return_value = {"id": "abc123"}
         _ydl_factory(mock_ydl_cls, authed, anon)
 
-        download_video("https://youtu.be/abc123", video_feed, cookies, "/tmp/dl")
+        download_video("https://youtu.be/abc123", sponsorblock_feed, cookies, "/tmp/dl")
 
         assert mock_ydl_cls.call_count == 2
-        assert "cookiesfrombrowser" not in mock_ydl_cls.call_args_list[1].args[0]
+        first_opts, second_opts = (c.args[0] for c in mock_ydl_cls.call_args_list)
+        assert first_opts["cookiesfrombrowser"] == ("firefox",)
+        assert "cookiesfrombrowser" not in second_opts
+        assert second_opts["overwrites"] is True
+
+
+# ---------------------------------------------------------------------------
+# SponsorBlock cut reporting
+# ---------------------------------------------------------------------------
+
+class TestSponsorBlockReport:
+    def test_counts_only_removed_categories_and_merges_overlaps(self) -> None:
+        report = _SponsorBlockReport(["sponsor", "intro"])
+        info = {"sponsorblock_chapters": [
+            {"start_time": 110.0, "end_time": 130.0, "category": "intro"},
+            {"start_time": 129.9, "end_time": 160.7, "category": "sponsor"},
+            {"start_time": 500.0, "end_time": 510.0, "category": "selfpromo"},  # not removed
+            {"start_time": 900.0, "end_time": 905.5, "category": "sponsor"},
+        ]}
+        files, out = report.run(info)
+        assert files == [] and out is info
+        assert report.segments == 3
+        assert report.seconds == round((160.7 - 110.0) + 5.5, 1)
+
+    def test_no_segments(self) -> None:
+        report = _SponsorBlockReport(["sponsor"])
+        report.run({})
+        assert (report.segments, report.seconds) == (0, 0.0)
+
+    @patch("siphon.downloader.yt_dlp.YoutubeDL")
+    def test_download_returns_what_ytdlp_cut(
+        self, mock_ydl_cls: MagicMock, sponsorblock_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        ydl = MagicMock()
+
+        def extract(url, download):
+            report = ydl.add_post_processor.call_args.args[0]
+            report.run({"sponsorblock_chapters": [
+                {"start_time": 10.0, "end_time": 40.0, "category": "sponsor"},
+            ]})
+            return {"id": "abc123"}
+
+        ydl.extract_info.side_effect = extract
+        _ydl_factory(mock_ydl_cls, ydl)
+
+        info = download_video("https://youtu.be/abc123", sponsorblock_feed, cookies, "/tmp/dl")
+
+        assert ydl.add_post_processor.call_args.kwargs == {"when": "post_process"}
+        assert info["siphon_sponsorblock"] == (1, 30.0)
+
+    @patch("siphon.downloader.yt_dlp.YoutubeDL")
+    def test_no_report_without_sponsorblock(
+        self, mock_ydl_cls: MagicMock, video_feed: ResolvedFeed, cookies: CookiesConfig
+    ) -> None:
+        ydl = MagicMock()
+        ydl.extract_info.return_value = {"id": "abc123"}
+        _ydl_factory(mock_ydl_cls, ydl)
+
+        info = download_video("https://youtu.be/abc123", video_feed, cookies, "/tmp/dl")
+
+        ydl.add_post_processor.assert_not_called()
+        assert "siphon_sponsorblock" not in info
 
 
 # ---------------------------------------------------------------------------

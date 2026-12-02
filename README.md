@@ -187,6 +187,7 @@ Every feed can override the defaults above. Set these in `config.yaml` under eac
 | `block_shorts` | `true` | Filter out YouTube Shorts (< 60s) |
 | `min_duration_seconds` | `0` | Skip episodes shorter than this |
 | `date_cutoff` | none | Ignore episodes published before this date (YYYYMMDD) |
+| `max_age_days` | none | Ignore episodes older than this many days (a rolling alternative to `date_cutoff`; the later of the two applies). Off by default |
 | `title_exclude` | `[]` | Skip episodes whose title contains any of these strings |
 | `prompt_extra` | none | Append additional instructions to the default ad-detection prompt |
 | `prompt_override` | none | Replace the default prompt entirely with a custom one |

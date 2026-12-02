@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import textwrap
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Optional, Union
 
@@ -175,6 +175,8 @@ class FeedDefaults(BaseModel):
     block_shorts: bool = True
     min_duration_seconds: int = 60
     date_cutoff: str | None = None
+    # Rolling alternative to date_cutoff: ignore episodes older than this many days
+    max_age_days: int | None = Field(None, ge=1)
     title_exclude: list[str] = []
     llm_trim: bool = False
 
@@ -218,6 +220,7 @@ class FeedConfig(BaseModel):
     block_shorts: Optional[bool] = None
     min_duration_seconds: Optional[int] = None
     date_cutoff: Optional[str] = None
+    max_age_days: Optional[int] = Field(None, ge=1)
     title_exclude: Optional[list[str]] = None
     llm_trim: Optional[bool] = None
 
@@ -268,6 +271,7 @@ class ResolvedFeed(BaseModel):
     block_shorts: bool
     min_duration_seconds: int
     date_cutoff: str | None
+    max_age_days: int | None = None
     title_exclude: list[str]
     llm_trim: bool
 
@@ -313,6 +317,11 @@ def resolve_feed(feed: FeedConfig, defaults: FeedDefaults) -> ResolvedFeed:
     merged["prompt_override"] = feed.prompt_override
     merged["display_name"] = feed.display_name
     merged["pc_url"] = feed.pc_url
+    # A rolling age limit becomes a date cutoff (YYYYMMDD); the later of the two wins
+    if merged.get("max_age_days"):
+        rolling = (datetime.now(timezone.utc) - timedelta(days=merged["max_age_days"])).strftime("%Y%m%d")
+        explicit = merged.get("date_cutoff")
+        merged["date_cutoff"] = max(explicit, rolling) if explicit else rolling
     return ResolvedFeed(**merged)
 
 

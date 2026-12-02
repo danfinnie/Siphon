@@ -35,7 +35,7 @@ AD_SEGMENTS_SCHEMA: dict[str, Any] = {
 }
 
 REQUEST_TIMEOUT_SECONDS = 300
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 API_KEY_ENV_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 

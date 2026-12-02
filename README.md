@@ -166,7 +166,7 @@ python -m pytest tests/
 | `llm` | `whisper_device` | `cpu` | Whisper device (`cpu` or `cuda`) |
 | `llm` | `whisper_workers` | `1` | Concurrent Whisper workers (CPU only, CUDA forced to 1) |
 | `llm` | `llm_concurrency` | `3` | Parallel Gemini requests |
-| `llm` | `gemini_model` | `gemini-3.5-flash` | Gemini model for ad detection |
+| `llm` | `gemini_model` | `gemini-4-hydrogen` | Gemini model for ad detection |
 | `llm` | `gemini_api_key` | none | Gemini API key (falls back to `GEMINI_API_KEY` / `GOOGLE_API_KEY` env vars) |
 | `llm` | `gemini_thinking_level` | none | Thinking depth for Gemini 3+ models (`low`/`high`); unset uses the model default |
 | `llm` | `word_timestamps_max_minutes` | `45` | Max episode length for word-level timestamps |

@@ -17,6 +17,7 @@ dependencies = [
     "jinja2>=3.1",
     "python-multipart>=0.0.6",
     "faster-whisper>=1.0",
+    "av<16",  # faster-whisper calls av.open(metadata_errors=...), which PyAV 16+ removed
     "httpx>=0.27",
     "google-genai>=1.30",  # Gemini API for ad detection
     "pystray>=0.19",

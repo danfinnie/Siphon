@@ -130,8 +130,8 @@ class TestFlaggedNotCut:
     def test_lists_uncut_segments_with_reasons(self):
         rows = ins.flagged_not_cut(AUDIT)
         assert [(r["label"], r["reason"]) for r in rows] == [
-            ("maybe-an-ad", "confidence below the cut threshold"),
-            ("tiny", "shorter than the minimum length"),
+            ("maybe-an-ad", "confidence 0.60 is below the 0.75 cut threshold (llm.confidence_threshold)"),
+            ("tiny", "4s is shorter than the 7s minimum (llm.min_segment_duration)"),
         ]
 
     def test_cut_segments_are_not_listed(self):
@@ -139,7 +139,35 @@ class TestFlaggedNotCut:
 
     def test_low_confidence(self):
         audit = {"segments": [_seg(0, 60, "weak", 0.3)]}
-        assert ins.flagged_not_cut(audit)[0]["reason"] == "confidence too low"
+        assert ins.flagged_not_cut(audit)[0]["reason"] == "confidence 0.30 is below 0.5, which is never cut"
+
+    def test_names_the_maximum_length(self):
+        audit = {"segments": [_seg(0, 95, "Pre-roll", 0.99)], "limits": {
+            "confidence_threshold": 0.75, "min_segment_duration": 7, "max_segment_duration": 90}}
+        assert ins.flagged_not_cut(audit)[0]["reason"] == (
+            "95s is longer than the 90s maximum (llm.max_segment_duration)")
+
+    def test_falls_back_to_the_given_limits_for_old_episodes(self):
+        audit = {"segments": [_seg(0, 95, "Pre-roll", 0.99)]}
+        limits = {"confidence_threshold": 0.75, "min_segment_duration": 7, "max_segment_duration": 60}
+        assert "60s maximum" in ins.flagged_not_cut(audit, limits)[0]["reason"]
+
+    def test_recorded_limits_win_over_the_given_ones(self):
+        audit = {"segments": [_seg(0, 95, "Pre-roll", 0.99)], "limits": {"max_segment_duration": 300}}
+        assert "maximum" not in ins.flagged_not_cut(audit, {"max_segment_duration": 60})[0]["reason"]
+
+    def test_failed_cut_gives_the_ffmpeg_error(self):
+        ad = _seg(0, 95, "Pre-roll", 0.99)
+        audit = {"segments": [ad], "high_confidence": [], "failed_cuts": [ad],
+                 "cut_error": "Cut output is 1100.0s, expected 1010.0s"}
+        reason = ins.flagged_not_cut(audit)[0]["reason"]
+        assert reason.startswith("would have been cut, but ffmpeg failed twice")
+        assert "expected 1010.0s" in reason
+
+    def test_within_every_limit_points_at_the_log(self):
+        # Episodes cut before failures were recorded: nothing explains the miss.
+        audit = {"segments": [_seg(0, 95, "Pre-roll", 0.99)], "high_confidence": [], "marginal": []}
+        assert "Cut failed" in ins.flagged_not_cut(audit)[0]["reason"]
 
     def test_empty(self):
         assert ins.flagged_not_cut({}) == []

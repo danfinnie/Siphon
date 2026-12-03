@@ -117,7 +117,11 @@ def _render_episode(request: Request, episode: dict, status_code: int = 200):
         "feed_name": feed,
         "cuts": cuts,
         "summary": inspector.summarize(audit, episode, cuts),
-        "flagged": inspector.flagged_not_cut(audit),
+        "flagged": inspector.flagged_not_cut(audit, {
+            "confidence_threshold": config.llm.confidence_threshold,
+            "min_segment_duration": config.llm.min_segment_duration,
+            "max_segment_duration": config.llm.max_segment_duration,
+        }),
         "lines": lines,
         "has_transcript": bool(lines),
         "media_tag": "video" if ext in VIDEO_EXTENSIONS else "audio",

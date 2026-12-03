@@ -163,12 +163,67 @@ def classify_segments(transcript_segments: list[dict], audit: dict) -> list[dict
     return result
 
 
-def flagged_not_cut(audit: dict) -> list[dict]:
-    """Segments Gemini returned that were not cut, with the reason when it can be worked out."""
+# Gemini segments below this confidence are dropped before any other limit is checked.
+MIN_CONFIDENCE = 0.5
+
+
+# The llm settings' defaults, for episodes whose limits are known neither from the audit nor the caller.
+DEFAULT_LIMITS = {"confidence_threshold": 0.75, "min_segment_duration": 7, "max_segment_duration": 300}
+
+
+def _limits(audit: dict, fallback: dict | None) -> dict:
+    """The limits the episode was judged with: recorded in the audit, else ``fallback``."""
+    recorded = audit.get("limits")
+    return recorded if isinstance(recorded, dict) else (fallback or DEFAULT_LIMITS)
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _why_not_cut(rng, confidence, audit: dict, limits: dict, marginal_ranges: set) -> str:
+    start, end = rng
+    length = end - start
+    threshold = _number(limits.get("confidence_threshold"))
+    min_len = _number(limits.get("min_segment_duration"))
+    max_len = _number(limits.get("max_segment_duration"))
+
+    failed = [
+        r for r in (_as_range(s) for s in audit.get("failed_cuts") or [] if isinstance(s, dict)) if r
+    ]
+    if any(_overlap(start, end, a, b) > 0 for a, b in failed):
+        error = str(audit.get("cut_error") or "").strip()
+        reason = "would have been cut, but ffmpeg failed twice, so the episode was left uncut"
+        return f"{reason} ({error})" if error else reason
+    if rng in marginal_ranges:
+        if threshold is not None and confidence is not None:
+            return f"confidence {confidence:.2f} is below the {threshold:g} cut threshold (llm.confidence_threshold)"
+        return "confidence below the cut threshold (llm.confidence_threshold)"
+    if confidence is not None and confidence < MIN_CONFIDENCE:
+        return f"confidence {confidence:.2f} is below {MIN_CONFIDENCE:g}, which is never cut"
+    if max_len is not None and length > max_len:
+        return f"{length:.0f}s is longer than the {max_len:g}s maximum (llm.max_segment_duration)"
+    if min_len is not None and length < min_len:
+        return f"{length:.0f}s is shorter than the {min_len:g}s minimum (llm.min_segment_duration)"
+    if threshold is not None and confidence is not None and confidence < threshold:
+        return f"confidence {confidence:.2f} is below the {threshold:g} cut threshold (llm.confidence_threshold)"
+    return (
+        "within every limit, so it should have been cut. Most likely the ffmpeg cut failed: "
+        "look for \"Cut failed\" in siphon.log, or process the episode again"
+    )
+
+
+def flagged_not_cut(audit: dict, limits: dict | None = None) -> list[dict]:
+    """Segments Gemini returned that were not cut, each with the exact reason.
+
+    ``limits`` (``confidence_threshold``, ``min_segment_duration``, ``max_segment_duration``)
+    is used for episodes processed before the audit recorded the limits it was judged with.
+    """
     cut_ranges = removed_ranges(audit)
     marginal_ranges = {
         r for r in (_as_range(s) for s in audit.get("marginal") or [] if isinstance(s, dict)) if r
     }
+    used_limits = _limits(audit, limits)
     rows = []
     for seg in audit.get("segments") or []:
         if not isinstance(seg, dict):
@@ -180,20 +235,12 @@ def flagged_not_cut(audit: dict) -> list[dict]:
         covered = sum(_overlap(start, end, a, b) for a, b in cut_ranges)
         if covered >= FULL_OVERLAP * (end - start):
             continue
-        confidence = seg.get("confidence")
-        if rng in marginal_ranges:
-            reason = "confidence below the cut threshold"
-        elif isinstance(confidence, (int, float)) and confidence < 0.5:
-            reason = "confidence too low"
-        elif end - start < 7:
-            reason = "shorter than the minimum length"
-        else:
-            reason = "not cut (length or confidence limits)"
+        confidence = _number(seg.get("confidence"))
         rows.append({
             "start": start, "end": end, "duration": end - start,
             "label": str(seg.get("label") or "").strip() or "flagged",
-            "confidence": confidence if isinstance(confidence, (int, float)) else None,
-            "reason": reason,
+            "confidence": confidence,
+            "reason": _why_not_cut(rng, confidence, audit, used_limits, marginal_ranges),
         })
     return sorted(rows, key=lambda r: r["start"])
 

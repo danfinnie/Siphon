@@ -1271,6 +1271,8 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
         applied_cuts: list[dict] = []
         chime_report: dict = {}
         original_duration = final_duration = None
+        failed_cuts: list[dict] = []
+        cut_error = ""
         if high_confidence and file_path:
             t0_ffmpeg = time.time()
             for attempt in range(2):
@@ -1293,7 +1295,11 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
                         logger.error("Cut failed twice for %s, serving uncut: %s", file_path, exc)
                         log_activity(f"LLM cut failed, serving uncut: {title[:40]}", feed=feed_name, level="warning")
                         cut_failed = True
-                        high_confidence = []  # Record 0 cuts applied
+                        # Record 0 cuts applied, but keep what should have been cut and why it
+                        # wasn't, so the Episodes page can say so.
+                        failed_cuts = high_confidence
+                        cut_error = str(exc)[:300]
+                        high_confidence = []
                         applied_cuts.clear()
                         chime_report.clear()
                         if keep_data:
@@ -1321,7 +1327,15 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
             "segments": all_segments,
             "high_confidence": high_confidence,
             "marginal": marginal,
+            "limits": {
+                "confidence_threshold": config.llm.confidence_threshold,
+                "min_segment_duration": config.llm.min_segment_duration,
+                "max_segment_duration": config.llm.max_segment_duration,
+            },
         }
+        if failed_cuts:
+            audit["failed_cuts"] = failed_cuts
+            audit["cut_error"] = cut_error
         if applied_cuts:
             audit["applied_cuts"] = [
                 {"start": round(c["start"], 2), "end": round(c["end"], 2)} for c in applied_cuts

@@ -504,3 +504,42 @@ class TestPruneDisk:
 
         ep = db.get_episode("vid001", "test-feed")
         assert ep["status"] == "pruned"
+
+
+class TestLlmCutFailure:
+    """A cut that fails twice serves the episode uncut, and records why."""
+
+    def test_failed_cut_is_recorded_in_the_audit(self, config, db, download_dir):
+        import asyncio
+        import json
+
+        from siphon import pipeline
+
+        media = os.path.join(download_dir, "ep.mp3")
+        with open(media, "wb") as f:
+            f.write(b"x" * 10)
+        transcript = pipeline._transcript_path(config, "test-feed", "vid001")
+        os.makedirs(os.path.dirname(transcript), exist_ok=True)
+        with open(transcript, "w", encoding="utf-8") as f:
+            json.dump({"text": "ad ad ad", "duration": 1300, "segments": []}, f)
+        db.insert_episode("vid001", "test-feed", "Episode", status="pending_claude")
+        db.update_episode_status("vid001", "test-feed", "pending_claude", file_path=media)
+
+        ad = {"start": 0.0, "end": 95.0, "label": "Pre-roll", "confidence": 0.99}
+
+        def fail_cut(*args, **kwargs):
+            raise RuntimeError("Cut output is 1100.0s, expected 1205.0s")
+
+        with patch("siphon.ad_detect.detect_ads", return_value={"segments": [ad]}), \
+             patch.object(pipeline, "_cut_keeping_original", side_effect=fail_cut), \
+             patch("siphon.cutter.normalize_timestamps"):
+            asyncio.run(pipeline._process_one_llm(db.get_episode("vid001", "test-feed"), config, db))
+
+        ep = db.get_episode("vid001", "test-feed")
+        assert ep["status"] == "done"
+        assert ep["llm_cuts_applied"] == 0
+        audit = json.loads(ep["llm_segments_json"])
+        assert audit["high_confidence"] == []
+        assert audit["failed_cuts"][0]["end"] == 95.0
+        assert "expected 1205.0s" in audit["cut_error"]
+        assert audit["limits"]["max_segment_duration"] == 300

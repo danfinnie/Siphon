@@ -52,8 +52,15 @@ llm:
   whisper_model: "base"           # tiny | base | small | medium | large
   whisper_device: "cpu"           # cpu | cuda
   whisper_word_timestamps: true   # word-level timestamps for precise ad cuts
+  # Ad detection provider: claude | gemini. Switching it also moves episodes
+  # already waiting for ad detection; they go to whichever one is set.
+  provider: "claude"
+  # claude: runs the Claude Code CLI (`claude -p`), signed in on this machine (`claude /login`)
+  claude_model: "claude-sonnet-4-6"
+  claude_effort: "medium"         # low | medium | high | max
+  # gemini: calls the Gemini API with an API key
   gemini_model: "gemini-4-hydrogen"
-  gemini_api_key: "YOUR_GEMINI_API_KEY"   # or leave unset and use the GEMINI_API_KEY env var
+  # gemini_api_key: "YOUR_GEMINI_API_KEY"   # or leave unset and use the GEMINI_API_KEY env var
   # gemini_thinking_level: "low"  # Gemini 3+ only: low | high (unset = model default)
   confidence_threshold: 0.75
   min_segment_duration: 7

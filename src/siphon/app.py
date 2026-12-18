@@ -156,7 +156,7 @@ def create_app(config: SiphonConfig) -> FastAPI:
                 _scheduled_process_llm, 'interval',
                 seconds=30,
                 id='process_llm',
-                name='Process Gemini',
+                name='Process LLM',
             )
             scheduler.add_job(
                 _scheduled_resource_snapshot, 'interval',

@@ -7,7 +7,7 @@ import logging
 import os
 import tempfile
 
-from siphon.ad_detect import build_transcript_for_llm, detect_ads, filter_segments, resolve_api_key, resolve_prompt
+from siphon.ad_detect import build_transcript_for_llm, detect_ads, filter_segments, provider_name, resolve_prompt
 from siphon.config import LLMConfig, ResolvedFeed
 from siphon.cutter import cut_segments, extract_audio
 from siphon.transcribe import transcribe
@@ -25,7 +25,7 @@ def run_llm_trim(
     Steps:
     1. Extract audio (if video) for Whisper
     2. Transcribe with Whisper
-    3. Detect ads with Gemini
+    3. Detect ads with the configured LLM (Claude or Gemini)
     4. Filter segments by confidence/duration
     5. Cut segments with ffmpeg
 
@@ -97,7 +97,7 @@ def _run_pipeline(
             "llm_cuts_applied": 0,
         }
 
-    # Step 3: Detect ads with Gemini
+    # Step 3: Detect ads with the configured provider
     # Skip word timestamps for long episodes to avoid context window limits
     words = transcript.get("words")
     duration_minutes = transcript.get("duration", 0) / 60
@@ -112,15 +112,13 @@ def _run_pipeline(
     raw_result = detect_ads(
         transcript_text,
         prompt,
-        model=llm_config.gemini_model,
-        thinking_level=llm_config.gemini_thinking_level,
+        llm_config,
         words=words,
         segments=transcript.get("segments"),
-        api_key=resolve_api_key(llm_config),
     )
 
     all_segments = raw_result.get("segments", [])
-    logger.info("Gemini detected %d potential ad segments", len(all_segments))
+    logger.info("%s detected %d potential ad segments", provider_name(llm_config), len(all_segments))
 
     # Step 4: Filter
     high_confidence, marginal = filter_segments(

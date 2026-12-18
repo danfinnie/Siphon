@@ -1,7 +1,7 @@
 # Siphon - Claude Code Guide
 
 ## What this is
-Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → Gemini ad detection → clean RSS feeds served over the Tailnet to podcast apps.
+Self-hosted podcast pipeline: YouTube channels + podcast RSS feeds → SponsorBlock cuts → Whisper transcription → LLM ad detection (Claude CLI or Gemini API) → clean RSS feeds served over the Tailnet to podcast apps.
 
 ## Running & Testing
 ```bash
@@ -23,7 +23,7 @@ This is a public repo. NEVER commit:
 All personal config/data lives outside the repo. The .gitignore covers config.yaml, *.db, media/, and temp.txt.
 
 ## Architecture
-Three-queue pipeline: Download → Whisper → LLM (Gemini). Each runs independently on its own scheduler interval. Episodes flow: `pending` → `eligible` → `downloading` → `pending_whisper` → `pending_claude` → `done`. Feeds without LLM trim skip directly to `done`.
+Three-queue pipeline: Download → Whisper → LLM (Claude or Gemini, `llm.provider`, default `claude`). Each runs independently on its own scheduler interval. Episodes flow: `pending` → `eligible` → `downloading` → `pending_whisper` → `pending_claude` → `done`. Feeds without LLM trim skip directly to `done`.
 
 Key modules:
 - `pipeline.py` — orchestrates all three workers, feed checking, download/whisper/LLM processing
@@ -32,7 +32,7 @@ Key modules:
 - `app.py` — FastAPI factory with lifespan, APScheduler, security middleware
 - `routes/ui.py` — Web UI (htmx SPA), stats dashboard, feed management, OPML import
 - `youtube.py` — YouTube Data API v3 (playlistItems + videos.list for duration/region)
-- `ad_detect.py` — Gemini API call (google-genai SDK) with JSON schema, dual-format transcript
+- `ad_detect.py` — `detect_ads` dispatches on `llm.provider`: `detect_ads_claude` (Claude Code CLI `claude -p`, prompt via a temp file on stdin, M:SS transcript, unchanged from before Gemini) or `detect_ads_gemini` (google-genai SDK); both use the JSON schema and the same `LLMError` family
 - `cutter.py` — ffmpeg segment cutting via inversion (keep-ranges, not sequential cuts)
 - `sponsorblock.py` — SponsorBlock API for segment count + duration
 - `filters.py` — Pure functions for short/duration/title/date filtering
@@ -71,8 +71,8 @@ Download functions set the correct next status atomically (`pending_whisper` if 
 - CUDA Whisper forced to 1 worker (CTranslate2 can't do concurrent GPU kernels)
 - Whisper prompt piped via stdin, not CLI arg (Windows 32K char limit)
 - Region-blocked videos filtered during discovery via `contentDetails.regionRestriction`
-- Gemini failures are typed in `ad_detect.py`: `LLMAuthError` (no API key / key rejected → worker pauses 10 min, alert in tray + activity footer), `LLMTransientError` (429 quota / 5xx / timeout / network → backoff, no strike), plain `LLMError` (3 strikes → `LLM: skipped`). API key comes from `llm.gemini_api_key`, else `GEMINI_API_KEY` / `GOOGLE_API_KEY`
-- The episode status `pending_claude`, the DB column `claude_duration_seconds` and the `"claude"` worker key in activity/UI stats are legacy names kept to avoid a data migration; they now mean the Gemini stage. Per-feed `claude_prompt_extra` / `claude_prompt_override` and `llm.claude_concurrency` are still accepted as aliases
+- Ad-detection failures are typed in `ad_detect.py` for both providers: `LLMAuthError` (Claude CLI logged out / Gemini key missing or rejected → worker pauses 10 min, alert in tray + activity footer), `LLMTransientError` (overload / usage or quota limit / 5xx / network → backoff, no strike), plain `LLMError` (3 strikes → `LLM: skipped`). The provider is read when an episode's turn comes, so switching `llm.provider` moves queued `pending_claude` episodes too. Gemini's key comes from `llm.gemini_api_key`, else `GEMINI_API_KEY` / `GOOGLE_API_KEY`
+- The episode status `pending_claude`, the DB column `claude_duration_seconds` and the `"claude"` worker key in activity/UI stats are legacy names kept to avoid a data migration; they mean the LLM stage, whichever provider runs it. Per-feed `claude_prompt_extra` / `claude_prompt_override` and `llm.claude_concurrency` are still accepted as aliases
 - YouTube player clients: don't pin them in code. Pins go stale silently: `web_embedded` (pinned 2026-08 when `web_creator` 403'd) became SABR-only around 2026-11-19, and every download was 360p for days. yt-dlp picks clients (override via `youtube.player_clients`), the muxed `/best` fallback refuses ≤360p (`_MIN_MUXED_FALLBACK_HEIGHT`) so a SABR'd client fails over to the anonymous retry, and yt-dlp warnings go to siphon.log (`yt-dlp: ...`). Downloads that suddenly 403 or drop quality across every feed = upgrade yt-dlp (`pip install --user -U "yt-dlp[default]"`) and check client selection, not cookies
 - Media files go through ffmpeg stream copy in several places (`cutter.py`). Always map streams explicitly: ffmpeg's default selection keeps one video stream by its own ranking, and has picked a cover PNG over the real video. Every concat piece must carry the same streams (a piece with no video keyframe has no video track), and ffmpeg can exit 0 while writing an mp4 with no moov atom, so cut output is validated (duration, video present) before replacing the original
 - Read subprocess output with `encoding="utf-8", errors="replace"`, never bare `text=True`: on Windows that decodes with cp1252 and a non-ASCII episode title in ffmpeg's output aborts the cut (`tests/test_encoding.py` has an AST guard). Stream-copied cut pieces are probed with `-f` set to the source's demuxer, because ffprobe can misidentify a headerless piece

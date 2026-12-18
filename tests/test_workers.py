@@ -1,4 +1,4 @@
-"""Tests for the split pipeline workers: Whisper, Gemini, and interrupt recovery."""
+"""Tests for the split pipeline workers: Whisper, LLM (Claude/Gemini), and interrupt recovery."""
 
 from __future__ import annotations
 
@@ -308,11 +308,35 @@ class TestWhisperWorker:
 
 
 # ------------------------------------------------------------------ #
-# Gemini worker
+# LLM worker
 # ------------------------------------------------------------------ #
 
 
 class TestLLMWorker:
+
+    @patch("siphon.cutter.cut_segments")
+    @patch("siphon.ad_detect.detect_ads")
+    async def test_queued_episode_uses_provider_set_when_its_turn_comes(
+        self, mock_detect, mock_cut, config, db, download_dir
+    ):
+        """The queue holds no provider: switching llm.provider moves queued episodes over."""
+        for vid in ("vid001", "vid002"):
+            path = _create_media_file(download_dir, "llm-feed", vid)
+            _create_transcript(download_dir, "llm-feed", vid)
+            db.insert_episode(video_id=vid, feed_name="llm-feed", title=vid, status="pending_claude")
+            db.update_episode_status(vid, "llm-feed", "pending_claude", file_path=path)
+        mock_detect.return_value = {"segments": []}
+
+        # Both episodes were queued while Gemini was set; Claude is set when they run
+        config.llm.provider = "claude"
+        await process_llm(config, db)
+
+        assert mock_detect.call_count == 2
+        for call in mock_detect.call_args_list:
+            assert call.args[2].provider == "claude"
+        for vid in ("vid001", "vid002"):
+            assert db.get_episode(vid, "llm-feed")["status"] == "done"
+
     @patch("siphon.cutter.cut_segments")
     @patch("siphon.ad_detect.detect_ads")
     async def test_llm_processes_episode(
@@ -440,7 +464,7 @@ class TestLLMWorker:
 
 
 # ------------------------------------------------------------------ #
-# Gemini back-off on systemic failures
+# LLM back-off on systemic failures
 # ------------------------------------------------------------------ #
 
 
@@ -485,6 +509,22 @@ class TestLLMBackoff:
         # Cooldown active: the next tick must not touch the CLI at all
         await process_llm(config, db)
         assert mock_detect.call_count == 1
+
+    @pytest.mark.parametrize("provider, needle", [("claude", "claude /login"), ("gemini", "gemini_api_key")])
+    @patch("siphon.ad_detect.detect_ads")
+    async def test_auth_alert_names_the_configured_provider(
+        self, mock_detect, provider, needle, config, db, download_dir
+    ):
+        from siphon.activity import get_alerts
+        from siphon.ad_detect import LLMAuthError
+
+        config.llm.provider = provider
+        self._queue_episode(db, download_dir)
+        mock_detect.side_effect = LLMAuthError("auth failed")
+
+        await process_llm(config, db)
+
+        assert needle in get_alerts()["llm_auth"]
 
     @patch("siphon.ad_detect.detect_ads")
     async def test_transient_error_backs_off_without_strike_or_alert(

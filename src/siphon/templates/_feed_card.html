@@ -50,7 +50,7 @@
       {% if has_queue %}
       <div class="feed-queue">
         <span class="queue-dot"></span>
-        Queue:{% set parts = [] %}{% if feed.sb_waiting %}{% set _ = parts.append(feed.sb_waiting ~ ' SB wait') %}{% endif %}{% if feed.dl_ready %}{% set _ = parts.append(feed.dl_ready ~ ' ready') %}{% endif %}{% if feed.dl_active %}{% set _ = parts.append(feed.dl_active ~ ' downloading') %}{% endif %}{% if feed.whisper_pending %}{% set _ = parts.append(feed.whisper_pending ~ ' whisper') %}{% endif %}{% if feed.claude_pending %}{% set _ = parts.append(feed.claude_pending ~ ' gemini') %}{% endif %} {{ parts | join(' | ') }}
+        Queue:{% set parts = [] %}{% if feed.sb_waiting %}{% set _ = parts.append(feed.sb_waiting ~ ' SB wait') %}{% endif %}{% if feed.dl_ready %}{% set _ = parts.append(feed.dl_ready ~ ' ready') %}{% endif %}{% if feed.dl_active %}{% set _ = parts.append(feed.dl_active ~ ' downloading') %}{% endif %}{% if feed.whisper_pending %}{% set _ = parts.append(feed.whisper_pending ~ ' whisper') %}{% endif %}{% if feed.claude_pending %}{% set _ = parts.append(feed.claude_pending ~ ' LLM') %}{% endif %} {{ parts | join(' | ') }}
       </div>
       {% endif %}
     </div>

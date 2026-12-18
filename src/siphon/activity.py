@@ -106,9 +106,9 @@ def get_active_counts() -> dict:
 
 
 # ------------------------------------------------------------------ #
-# Alerts — persistent, operator-actionable conditions (e.g. the Gemini
-# API key is missing or invalid).  Keyed so a condition surfaces once, not once per
-# episode; cleared by the code path that observes recovery.
+# Alerts — persistent, operator-actionable conditions (e.g. the Claude
+# CLI is logged out, or the Gemini API key is missing or invalid).  Keyed so
+# a condition surfaces once, not once per episode; cleared by the code path that observes recovery.
 # ------------------------------------------------------------------ #
 
 _alerts: dict[str, str] = {}

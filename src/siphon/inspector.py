@@ -2,7 +2,7 @@
 
 Everything here is a pure function of the data Siphon saves for an episode:
 
-* the ad-detection audit (``episodes.llm_segments_json``): every segment Gemini returned
+* the ad-detection audit (``episodes.llm_segments_json``): every segment the LLM returned
   (``segments``), the ones that were cut (``high_confidence``), the near misses
   (``marginal``) and, for episodes cut by newer versions, the ranges actually removed after
   merging (``applied_cuts``) plus the before/after durations;
@@ -112,8 +112,8 @@ def classify_segments(transcript_segments: list[dict], audit: dict) -> list[dict
     status is one of:
       ``cut``       at least half the line was removed
       ``edge``      the line touches a cut boundary (part of it was removed)
-      ``possible``  Gemini flagged it with middling confidence, but it was not cut
-      ``detected``  Gemini flagged it, but it was ignored (too short, too long, ...)
+      ``possible``  the LLM flagged it with middling confidence, but it was not cut
+      ``detected``  the LLM flagged it, but it was ignored (too short, too long, ...)
       ``content``   nothing flagged it
     """
     cuts = build_cut_list(audit)
@@ -163,7 +163,7 @@ def classify_segments(transcript_segments: list[dict], audit: dict) -> list[dict
     return result
 
 
-# Gemini segments below this confidence are dropped before any other limit is checked.
+# LLM segments below this confidence are dropped before any other limit is checked.
 MIN_CONFIDENCE = 0.5
 
 
@@ -214,7 +214,7 @@ def _why_not_cut(rng, confidence, audit: dict, limits: dict, marginal_ranges: se
 
 
 def flagged_not_cut(audit: dict, limits: dict | None = None) -> list[dict]:
-    """Segments Gemini returned that were not cut, each with the exact reason.
+    """Segments the LLM returned that were not cut, each with the exact reason.
 
     ``limits`` (``confidence_threshold``, ``min_segment_duration``, ``max_segment_duration``)
     is used for episodes processed before the audit recorded the limits it was judged with.

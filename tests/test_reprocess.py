@@ -85,7 +85,7 @@ class TestRedoAdDetection:
         await _post(client, "detect")
         page = await client.get("/ui/episode", params={"feed": "show", "id": "ep1", "queued": "detect"})
         assert "Queued for ad detection again" in page.text
-        assert "being processed: Waiting for ad detection (Gemini)" in page.text
+        assert "being processed: Waiting for ad detection" in page.text
         assert "location.reload()" in page.text                  # refreshes itself while queued
 
 

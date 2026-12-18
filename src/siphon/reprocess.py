@@ -9,7 +9,7 @@ Three ways. The first two start from the kept original audio (``storage.keep_ins
                  Needs no kept original, so it works for any episode, including ones that were
                  filtered, pruned or failed.
 
-For the first two the episode is restored to its original audio and sent back to the Gemini or Whisper
+For the first two the episode is restored to its original audio and sent back to the ad-detection (LLM) or Whisper
 queue; for ``redownload`` the download worker fetches it (a finished episode keeps its current copy,
 and stays in the feed, until the new download is in). The normal workers do the rest.
 """
@@ -38,7 +38,7 @@ QUEUED_MESSAGES = {
 
 STATUS_TEXT = {
     "pending_whisper": "Waiting to be transcribed (Whisper)",
-    "pending_claude": "Waiting for ad detection (Gemini)",
+    "pending_claude": "Waiting for ad detection",
     "downloading": "Downloading",
     "eligible": "Waiting to download",
     "pending": "Waiting to download",

@@ -116,6 +116,12 @@ class LLMConfig(BaseModel):
     whisper_workers: int = 1
     whisper_word_timestamps: bool = True
     word_timestamps_max_minutes: int = 45
+    # Which model does ad detection: "claude" (the Claude Code CLI, `claude -p`,
+    # signed in on this machine) or "gemini" (the Gemini API, needs an API key).
+    # Episodes already queued go to whichever provider is set when their turn comes.
+    provider: Literal["claude", "gemini"] = "claude"
+    claude_model: str = "claude-sonnet-4-6"
+    claude_effort: str = "medium"  # low | medium | high | max
     gemini_model: str = "gemini-4-hydrogen"
     # Falls back to the GEMINI_API_KEY / GOOGLE_API_KEY environment variable.
     gemini_api_key: Optional[str] = None

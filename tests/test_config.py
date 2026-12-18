@@ -86,6 +86,9 @@ class TestLoadConfig:
         cfg = load_config(str(SAMPLE_CONFIG))
         assert cfg.llm.whisper_model == "base"
         assert cfg.llm.whisper_device == "cpu"
+        assert cfg.llm.provider == "claude"
+        assert cfg.llm.claude_model == "claude-sonnet-4-6"
+        assert cfg.llm.claude_effort == "medium"
         assert cfg.llm.gemini_model == "gemini-4-hydrogen"
         assert cfg.llm.gemini_api_key is None
         assert cfg.llm.gemini_thinking_level is None
@@ -471,7 +474,7 @@ class TestOptionalSectionDefaults:
 
 
 class TestLegacyClaudeKeys:
-    """Config files written before the switch to Gemini keep working."""
+    """Config files written before (or during) the Gemini-only build keep working."""
 
     def test_legacy_feed_prompt_keys_accepted(self):
         feed = FeedConfig(name="f", url="http://x",
@@ -482,9 +485,15 @@ class TestLegacyClaudeKeys:
     def test_legacy_concurrency_key_accepted(self):
         assert LLMConfig(claude_concurrency=5).llm_concurrency == 5
 
-    def test_legacy_model_keys_ignored(self):
-        cfg = LLMConfig(claude_model="claude-sonnet-4-6", claude_effort="medium")
-        assert cfg.gemini_model == "gemini-4-hydrogen"
+    def test_claude_model_keys_used_again(self):
+        cfg = LLMConfig(claude_model="claude-sonnet-4-6", claude_effort="high")
+        assert (cfg.provider, cfg.claude_model, cfg.claude_effort) == ("claude", "claude-sonnet-4-6", "high")
+
+    def test_gemini_config_without_provider_now_means_claude(self):
+        """A config written for the Gemini-only build has no provider key: it falls back to Claude."""
+        cfg = LLMConfig(gemini_model="gemini-x", gemini_api_key="k")
+        assert cfg.provider == "claude"
+        assert LLMConfig(provider="gemini").provider == "gemini"
 
 
 class TestDateCutoffNormalization:

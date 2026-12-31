@@ -57,7 +57,7 @@ llm:
   # already waiting for ad detection; they go to whichever one is set.
   provider: "claude"
   # claude: runs the Claude Code CLI (`claude -p`), signed in on this machine (`claude /login`)
-  claude_model: "claude-sonnet-4-6"
+  claude_model: "claude-sonnet-5-6"
   claude_effort: "medium"         # low | medium | high | max
   # gemini: calls the Gemini API with an API key
   gemini_model: "gemini-4-hydrogen"
@@ -65,7 +65,10 @@ llm:
   # gemini_thinking_level: "low"  # Gemini 3+ only: low | high (unset = model default)
   confidence_threshold: 0.75
   min_segment_duration: 7
-  max_segment_duration: 300
+  max_segment_duration: 600       # longer blocks are split by a second LLM call; still longer = left in
+  recheck_missed_ads: true        # ask again when a sponsor opening ("support for this show comes from") was not flagged
+  snap_cuts_to_silence: true      # move cut points into the pause next to them
+  snap_window_seconds: 1.5        # how far a cut's end may move forward to reach a pause (max 1.5)
   merge_gap_seconds: 2            # ads this close together are cut as one chunk, gap included (0 = only touching ads)
   chime_on_cut: false             # short chime where an ad was cut (one per cut; mp3/aac only)
   chime_volume: 0.5               # chime loudness, 0.05-0.9

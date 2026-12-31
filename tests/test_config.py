@@ -87,14 +87,14 @@ class TestLoadConfig:
         assert cfg.llm.whisper_model == "base"
         assert cfg.llm.whisper_device == "cpu"
         assert cfg.llm.provider == "claude"
-        assert cfg.llm.claude_model == "claude-sonnet-4-6"
+        assert cfg.llm.claude_model == "claude-sonnet-5-6"
         assert cfg.llm.claude_effort == "medium"
         assert cfg.llm.gemini_model == "gemini-4-hydrogen"
         assert cfg.llm.gemini_api_key is None
         assert cfg.llm.gemini_thinking_level is None
         assert cfg.llm.confidence_threshold == 0.75
         assert cfg.llm.min_segment_duration == 7
-        assert cfg.llm.max_segment_duration == 300
+        assert cfg.llm.max_segment_duration == 600
         assert cfg.llm.merge_gap_seconds == 2.0
 
     def test_merge_gap_override(self):
@@ -486,8 +486,8 @@ class TestLegacyClaudeKeys:
         assert LLMConfig(claude_concurrency=5).llm_concurrency == 5
 
     def test_claude_model_keys_used_again(self):
-        cfg = LLMConfig(claude_model="claude-sonnet-4-6", claude_effort="high")
-        assert (cfg.provider, cfg.claude_model, cfg.claude_effort) == ("claude", "claude-sonnet-4-6", "high")
+        cfg = LLMConfig(claude_model="claude-sonnet-5-6", claude_effort="high")
+        assert (cfg.provider, cfg.claude_model, cfg.claude_effort) == ("claude", "claude-sonnet-5-6", "high")
 
     def test_gemini_config_without_provider_now_means_claude(self):
         """A config written for the Gemini-only build has no provider key: it falls back to Claude."""

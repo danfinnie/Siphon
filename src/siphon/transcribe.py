@@ -138,6 +138,64 @@ def _audio_pieces(audio_path: str, piece_seconds: float) -> Iterator[tuple[float
             proc.stdout.close()
 
 
+# ------------------------------------------------------------------ #
+# Second try at stretches Whisper skipped
+# ------------------------------------------------------------------ #
+
+GAP_RETRY_SECONDS = 15.0        # a hole this long between two lines is worth a second try
+_GAP_MARGIN = 0.2               # don't re-hear the words on either side
+_SOUND_LEVEL = 0.005            # RMS (about -46 dB); quieter than this is silence
+
+
+def _speech_end(seg) -> float:
+    """Where a line's speech stops (its last word when known; a line's own end can run long)."""
+    words = getattr(seg, "words", None)
+    return words[-1].end if words else seg.end
+
+
+def _fill_gaps(model, audio, found: list, language: str | None, word_timestamps: bool) -> list[tuple[float, Any]]:
+    """Return ``(offset, segment)`` pairs for a piece, with skipped speech filled in.
+
+    Whisper sometimes jumps over half a minute of clear speech, and an ad in there would never be
+    seen. Each long hole that isn't silent is transcribed again on its own, with the voice filter
+    on so that music is not turned into made-up words.
+    """
+    import numpy as np
+
+    result = [(0.0, seg) for seg in found]
+    edges = [0.0]
+    for seg in found:
+        edges += [seg.start, _speech_end(seg)]
+    edges.append(len(audio) / SAMPLE_RATE)
+    for gap_start, gap_end in zip(edges[::2], edges[1::2]):
+        if gap_end - gap_start < GAP_RETRY_SECONDS:
+            continue
+        start = gap_start + _GAP_MARGIN
+        clip = audio[int(start * SAMPLE_RATE):int((gap_end - _GAP_MARGIN) * SAMPLE_RATE)]
+        if float(np.sqrt(np.mean(np.square(clip)))) < _SOUND_LEVEL:
+            continue
+        extra, _ = model.transcribe(
+            clip, beam_size=5, word_timestamps=word_timestamps, language=language,
+            vad_filter=True, condition_on_previous_text=False,
+        )
+        kept = [(start, seg) for seg in extra if seg.no_speech_prob < 0.6 and seg.avg_logprob > -1.0]
+        if kept:
+            logger.info("Recovered %d lines Whisper had skipped (%.0f s hole)", len(kept), gap_end - gap_start)
+        result += kept
+    return sorted(result, key=lambda item: item[0] + item[1].start)
+
+
+def _whole_file(audio_path: str):
+    """The whole file as one array, read with ffmpeg.
+
+    faster-whisper's own reader stops without an error at the first damaged frame, which is common
+    where an ad was spliced into an mp3: a two-hour episode came out as its first 30 minutes.
+    """
+    import numpy as np
+
+    return np.concatenate([samples for _, samples in _audio_pieces(audio_path, 3600)] or [np.empty(0, np.float32)])
+
+
 def transcribe(
     audio_path: str,
     model_size: str = "base",
@@ -177,8 +235,10 @@ def transcribe(
     duration = 0.0
     language = None
 
-    pieces = _audio_pieces(audio_path, chunk_minutes * 60) if chunk_minutes > 0 else [(0.0, audio_path)]
+    pieces = _audio_pieces(audio_path, chunk_minutes * 60) if chunk_minutes > 0 else [(0.0, _whole_file(audio_path))]
     for offset, audio in pieces:
+        if not len(audio):
+            continue
         # Later pieces reuse the first one's language, as Whisper does within a single file
         segments_iter, info = model.transcribe(
             audio, beam_size=5, word_timestamps=word_timestamps, language=language,
@@ -193,10 +253,10 @@ def transcribe(
             # Whisper pads the last window, so a time can land just past the end of the piece
             return round(min(offset + seconds, piece_end), 2)
 
-        for seg in segments_iter:
+        for shift, seg in _fill_gaps(model, audio, list(segments_iter), language, word_timestamps):
             segments.append({
-                "start": on_timeline(seg.start),
-                "end": on_timeline(seg.end),
+                "start": on_timeline(shift + seg.start),
+                "end": on_timeline(shift + seg.end),
                 "text": seg.text.strip(),
             })
             full_text_parts.append(seg.text.strip())
@@ -206,8 +266,8 @@ def transcribe(
                 for w in seg.words:
                     words.append({
                         "word": w.word,
-                        "start": on_timeline(w.start),
-                        "end": on_timeline(w.end),
+                        "start": on_timeline(shift + w.start),
+                        "end": on_timeline(shift + w.end),
                     })
 
     if language is None:

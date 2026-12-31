@@ -324,6 +324,58 @@ def _keep_ranges(
     return len(merged), keep
 
 
+MAX_SNAP_SECONDS = 1.5          # further than this, the pause found belongs to the show
+
+
+def _find_pauses(file_path: str, start: float, end: float) -> list[tuple[float, float]]:
+    """Pauses of at least 0.15 s between ``start`` and ``end``, in seconds from the file's start."""
+    start = max(0.0, start)
+    cmd = [
+        "ffmpeg", "-v", "info", "-nostats", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
+        "-i", file_path, "-vn", "-af", "silencedetect=noise=-40dB:duration=0.15", "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Looking for a pause near %.1fs failed: %s", start, exc)
+        return []
+    pauses = []
+    opened = None
+    for kind, value in re.findall(r"silence_(start|end): (-?[\d.]+)", result.stderr or ""):
+        if kind == "start":
+            opened = max(0.0, float(value))
+        elif opened is not None:
+            pauses.append((start + opened, start + float(value)))
+            opened = None
+    if opened is not None:
+        pauses.append((start + opened, end))
+    return pauses
+
+
+def snap_to_pauses(file_path: str, segments: list[dict], total_duration: float, window: float) -> list[dict]:
+    """Move cut points into a pause next to them, if there is one.
+
+    A cut's end only moves forward, up to ``window`` seconds: ends come out early, and moving to
+    the *nearest* pause could go back into the ad. A cut's start only moves back, by at most half
+    a second, because further back is the show itself. With no pause in reach a point stays put.
+    """
+    window = min(max(0.0, window), MAX_SNAP_SECONDS)
+    back = min(window, 0.5)
+    snapped = []
+    for seg in segments:
+        start, end = float(seg["start"]), float(seg["end"])
+        if start > back:
+            before = [p for p in _find_pauses(file_path, start - back, start + 0.2) if p[0] < start]
+            if before and before[-1][1] < start:
+                start = (before[-1][0] + before[-1][1]) / 2
+        if end + window < total_duration:
+            after = [p for p in _find_pauses(file_path, end - 0.2, end + window) if p[1] > end]
+            if after and after[0][0] > end:
+                end = (after[0][0] + after[0][1]) / 2
+        snapped.append({**seg, "start": start, "end": end})
+    return snapped
+
+
 # Chime marking where an ad was cut: two soft bell notes (A5 then E6) with a short lead-in.
 CHIME_SECONDS = 1.7
 _CHIME_ENCODERS = {"mp3": ("libmp3lame", "128k"), "aac": ("aac", "96k")}
@@ -409,6 +461,7 @@ def cut_segments(
     chime: bool = False,
     chime_volume: float = 0.5,
     report: dict | None = None,
+    snap_window: float = 0.0,
 ) -> str:
     """Remove ad segments from a media file using ffmpeg concat demuxer.
 
@@ -436,6 +489,9 @@ def cut_segments(
     stream; for anything else the cut is made without it. If ``report`` is a dict it receives
     ``chime_seconds`` and ``chime_count`` when chimes were inserted.
 
+    With ``snap_window`` above 0 the cut points are first moved into a nearby pause
+    (see ``snap_to_pauses``).
+
     If output_path is None, overwrites the input file.
     Returns the final output path.
     """
@@ -444,6 +500,8 @@ def cut_segments(
         return input_path
 
     total_duration = get_duration(input_path)
+    if snap_window > 0:
+        segments = snap_to_pauses(input_path, segments, total_duration, snap_window)
     n_cuts, keep_ranges = _keep_ranges(segments, total_duration, merge_gap)
 
     if not keep_ranges:

@@ -168,7 +168,7 @@ MIN_CONFIDENCE = 0.5
 
 
 # The llm settings' defaults, for episodes whose limits are known neither from the audit nor the caller.
-DEFAULT_LIMITS = {"confidence_threshold": 0.75, "min_segment_duration": 7, "max_segment_duration": 300}
+DEFAULT_LIMITS = {"confidence_threshold": 0.75, "min_segment_duration": 7, "max_segment_duration": 600}
 
 
 def _limits(audit: dict, fallback: dict | None) -> dict:
@@ -201,10 +201,14 @@ def _why_not_cut(rng, confidence, audit: dict, limits: dict, marginal_ranges: se
         return "confidence below the cut threshold (llm.confidence_threshold)"
     if confidence is not None and confidence < MIN_CONFIDENCE:
         return f"confidence {confidence:.2f} is below {MIN_CONFIDENCE:g}, which is never cut"
+    def shown(limit: float) -> str:
+        # "7s is shorter than the 7s minimum" explains nothing, so show the decimals when they matter
+        return f"{length:.0f}s" if round(length) != round(limit) else f"{length:.2f}s"
+
     if max_len is not None and length > max_len:
-        return f"{length:.0f}s is longer than the {max_len:g}s maximum (llm.max_segment_duration)"
+        return f"{shown(max_len)} is longer than the {max_len:g}s maximum (llm.max_segment_duration)"
     if min_len is not None and length < min_len:
-        return f"{length:.0f}s is shorter than the {min_len:g}s minimum (llm.min_segment_duration)"
+        return f"{shown(min_len)} is shorter than the {min_len:g}s minimum (llm.min_segment_duration)"
     if threshold is not None and confidence is not None and confidence < threshold:
         return f"confidence {confidence:.2f} is below the {threshold:g} cut threshold (llm.confidence_threshold)"
     return (
@@ -262,6 +266,19 @@ def summarize(audit: dict, episode: dict, cuts: list[dict]) -> dict:
         "percent": percent,
         "cut_count": len(cuts),
     }
+
+
+# Outro music can leave a minute or so without words; more than this means speech was missed.
+SHORTFALL_SECONDS = 120
+
+
+def transcript_shortfall(segments: list[dict] | None, duration: float | None) -> dict | None:
+    """``{"stops_at", "missing"}`` when the transcript ends well before the audio does, else None."""
+    ends = [r[1] for r in (_as_range(s) for s in segments or [] if isinstance(s, dict)) if r]
+    if not ends or not duration:
+        return None
+    missing = float(duration) - max(ends)
+    return {"stops_at": max(ends), "missing": missing} if missing > SHORTFALL_SECONDS else None
 
 
 def clean_time_map(cuts: list[dict]) -> list[dict]:

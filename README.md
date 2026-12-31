@@ -148,13 +148,17 @@ python -m pytest tests/
 | `llm` | `whisper_chunk_minutes` | `20` | Transcribe in pieces of about this many minutes, split at a pause, so memory use does not grow with episode length. Lower it on a PC with little memory; `0` = whole file at once |
 | `llm` | `provider` | `claude` | Ad-detection LLM: `claude` (Claude Code CLI) or `gemini` (Gemini API). Episodes already queued go to whichever is set |
 | `llm` | `llm_concurrency` | `3` | Parallel ad-detection requests |
-| `llm` | `claude_model` | `claude-sonnet-4-6` | Claude model for ad detection |
+| `llm` | `claude_model` | `claude-sonnet-5-6` | Claude model for ad detection |
 | `llm` | `claude_effort` | `medium` | Claude CLI effort (`low`/`medium`/`high`/`max`) |
 | `llm` | `gemini_model` | `gemini-4-hydrogen` | Gemini model for ad detection |
 | `llm` | `gemini_api_key` | none | Gemini API key (falls back to `GEMINI_API_KEY` / `GOOGLE_API_KEY` env vars) |
 | `llm` | `gemini_thinking_level` | none | Thinking depth for Gemini 3+ models (`low`/`high`); unset uses the model default |
 | `llm` | `word_timestamps_max_minutes` | `45` | Max episode length for word-level timestamps |
 | `llm` | `confidence_threshold` | `0.75` | Minimum confidence to cut a detected segment |
+| `llm` | `max_segment_duration` | `600` | Longest single block (seconds) that is cut. A longer one is sent back to the LLM once to be split into separate ads; whatever is still longer is left in |
+| `llm` | `recheck_missed_ads` | `true` | Ask the LLM again about sponsor openings ("support for this show comes from") it did not flag, and about over-long blocks. Extra requests only when there is something to check |
+| `llm` | `snap_cuts_to_silence` | `true` | Move cut points into the pause next to them, so no scrap of an ad is left behind |
+| `llm` | `snap_window_seconds` | `1.5` | How far a cut's end may move forward to reach a pause (at most 1.5) |
 | `llm` | `merge_gap_seconds` | `2` | Detected ads this close together are cut as one chunk, gap included, and a weaker or shorter segment next to a sure ad goes with it |
 | `llm` | `chime_on_cut` | `false` | Insert a short chime wherever an ad was cut so you can hear it (one per cut; ads cut together get one). Audio-only mp3 and aac files only |
 | `llm` | `chime_volume` | `0.5` | Chime loudness, 0.05 to 0.9 |

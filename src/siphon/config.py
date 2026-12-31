@@ -34,8 +34,18 @@ DEFAULT_AD_PROMPT = textwrap.dedent("""\
 
     Use the SEGMENTS to identify which parts of the content are ads vs real content.
     Then use the WORD TIMESTAMPS to pick the exact start and end times for each cut.
-    Start each cut at the first word of the ad segment. End each cut at the last word
-    before real content resumes. Be precise — do not clip real content.
+    Start each cut at the first word of the ad segment. End each cut after the last word
+    before real content resumes. The closing line belongs to the ad: "Learn more at
+    example.com", the web address, the offer, the disclaimer. Be precise — do not clip
+    real content.
+
+    Read to the very last line: long episodes usually have several ad breaks, including
+    some after the credits. Check every "quick break", "support for this show comes from",
+    "this message comes from", "brought to you by" and "sponsored by". Host-read ads can
+    sound like conversation: a personal story about a product that ends in a web address,
+    an offer or a code. Cut from where that pitch begins.
+
+    All times you return are plain seconds from the start of the episode.
 
     Return ONLY JSON. No explanation, no markdown fences. Format:
     {
@@ -123,7 +133,7 @@ class LLMConfig(BaseModel):
     # signed in on this machine) or "gemini" (the Gemini API, needs an API key).
     # Episodes already queued go to whichever provider is set when their turn comes.
     provider: Literal["claude", "gemini"] = "claude"
-    claude_model: str = "claude-sonnet-4-6"
+    claude_model: str = "claude-sonnet-5-6"
     claude_effort: str = "medium"  # low | medium | high | max
     gemini_model: str = "gemini-4-hydrogen"
     # Falls back to the GEMINI_API_KEY / GOOGLE_API_KEY environment variable.
@@ -133,7 +143,16 @@ class LLMConfig(BaseModel):
     default_ad_prompt: str = DEFAULT_AD_PROMPT
     confidence_threshold: float = 0.75
     min_segment_duration: int = 7
-    max_segment_duration: int = 300
+    # A longer block is sent back to the LLM once to be split into separate ads; anything still
+    # over this is left in, as a guard against a runaway detection.
+    max_segment_duration: int = 600
+    # When a line like "support for this show comes from" was not flagged, ask the LLM about that
+    # stretch again. Also covers the split above. Costs an extra call only when it finds something.
+    recheck_missed_ads: bool = True
+    # Move cut points into the pause next to them, so no scrap of an ad is left behind.
+    snap_cuts_to_silence: bool = True
+    # How far a cut's end may move forward to reach a pause (never more than 1.5).
+    snap_window_seconds: float = Field(1.5, ge=0)
     # Detected ads this many seconds apart or closer are judged and cut as one
     # chunk, gap included: a lower-confidence or short segment next to a sure
     # ad goes with it. The cutter also drops content this short between cuts

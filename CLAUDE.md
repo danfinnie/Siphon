@@ -32,7 +32,7 @@ Key modules:
 - `app.py` — FastAPI factory with lifespan, APScheduler, security middleware
 - `routes/ui.py` — Web UI (htmx SPA), stats dashboard, feed management, OPML import
 - `youtube.py` — YouTube Data API v3 (playlistItems + videos.list for duration/region)
-- `ad_detect.py` — `detect_ads` dispatches on `llm.provider`: `detect_ads_claude` (Claude Code CLI `claude -p`, prompt via a temp file on stdin, M:SS transcript, unchanged from before Gemini) or `detect_ads_gemini` (google-genai SDK); both use the JSON schema and the same `LLMError` family
+- `ad_detect.py` — `detect_ads` dispatches on `llm.provider`: `detect_ads_claude` (Claude Code CLI `claude -p`, prompt via a temp file on stdin, same plain-second transcript as Gemini) or `detect_ads_gemini` (google-genai SDK); both use the JSON schema and the same `LLMError` family
 - `cutter.py` — ffmpeg segment cutting via inversion (keep-ranges, not sequential cuts)
 - `sponsorblock.py` — SponsorBlock API for segment count + duration
 - `filters.py` — Pure functions for short/duration/title/date filtering

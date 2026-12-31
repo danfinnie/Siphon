@@ -122,6 +122,7 @@ def _cut_keeping_original(
     chime: bool = False,
     chime_volume: float = 0.5,
     report: dict | None = None,
+    snap_window: float = 0.0,
 ) -> tuple[float | None, float | None]:
     """Cut ``segments`` out of ``file_path`` in place, first keeping a copy of the original.
 
@@ -145,7 +146,7 @@ def _cut_keeping_original(
         before = None
     cut_segments(
         file_path, segments, merge_gap=merge_gap, applied=applied,
-        chime=chime, chime_volume=chime_volume, report=report,
+        chime=chime, chime_volume=chime_volume, report=report, snap_window=snap_window,
     )
     try:
         after = get_duration(file_path)
@@ -1004,6 +1005,25 @@ async def _process_one_whisper(ep: dict, config: SiphonConfig, db: Database) -> 
         with open(transcript_file, "w", encoding="utf-8") as f:
             f.write(transcript_json)
 
+        # A transcript that stops early hides every ad after that point, and nothing else would
+        # show it: the episode looks finished.
+        from siphon.cutter import get_duration
+        from siphon.inspector import format_clock, transcript_shortfall
+        try:
+            media_seconds = await loop.run_in_executor(None, get_duration, file_path)
+        except Exception:
+            media_seconds = None
+        short = transcript_shortfall(transcript.get("segments"), media_seconds)
+        if short:
+            logger.warning(
+                "Transcript of %s/%s stops at %s of %s", feed_name, video_id,
+                format_clock(short["stops_at"]), format_clock(media_seconds),
+            )
+            log_activity(
+                f"Transcript stops at {format_clock(short['stops_at'])} of {format_clock(media_seconds)}: {title[:40]}",
+                feed=feed_name, level="warning",
+            )
+
         # Step 4: Record metrics and move to pending_claude
         word_count = len(transcript.get("words", []))
         segment_count = len(transcript.get("segments", []))
@@ -1301,6 +1321,7 @@ async def _process_one_llm(ep: dict, config: SiphonConfig, db: Database) -> None
                             _cut_keeping_original, file_path, high_confidence, keep_data,
                             config.llm.merge_gap_seconds, applied_cuts,
                             config.llm.chime_on_cut, config.llm.chime_volume, chime_report,
+                            config.llm.snap_window_seconds if config.llm.snap_cuts_to_silence else 0.0,
                         ),
                     )
                     ffmpeg_duration = time.time() - t0_ffmpeg

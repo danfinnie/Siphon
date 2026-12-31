@@ -142,6 +142,7 @@ def _run_pipeline(
             merge_gap=llm_config.merge_gap_seconds,
             chime=llm_config.chime_on_cut,
             chime_volume=llm_config.chime_volume,
+            snap_window=llm_config.snap_window_seconds if llm_config.snap_cuts_to_silence else 0.0,
         )
         logger.info("Applied %d cuts to %s", len(high_confidence), file_path)
 

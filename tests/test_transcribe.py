@@ -143,8 +143,8 @@ class TestTranscribe:
 
     def test_zero_hands_over_the_whole_file(self):
         result, model = _transcribe(self.PIECES, chunk_minutes=0)
-        assert [audio for audio, _ in model.calls] == ["/a.mp3"]
-        assert result["duration"] == 100
+        assert [len(audio) for audio, _ in model.calls] == [30 * RATE]
+        assert result["duration"] == 30
 
     def test_no_audio_is_an_error_not_an_empty_transcript(self):
         with pytest.raises(RuntimeError, match="No audio"):

@@ -36,7 +36,8 @@ class TestRunLLMTrim:
 
         run_llm_trim("/audio.mp3", feed, llm)
 
-        mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap, chime=False, chime_volume=0.5)
+        mock_cut.assert_called_once_with("/audio.mp3", segs, merge_gap=gap, chime=False, chime_volume=0.5,
+                                         snap_window=1.5)
 
     @patch("siphon.llm_trim.cut_segments")
     @patch("siphon.llm_trim.detect_ads")

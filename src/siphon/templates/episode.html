@@ -64,6 +64,13 @@
     </div>
   </div>
 
+  {% if shortfall %}
+  <div class="card" id="shortfall" style="border-left:4px solid var(--warning, #d29922);">
+    <strong>The transcript stops at {{ shortfall.stops_at | clock }} of {{ summary.original_duration | clock }}.</strong>
+    Ads after that point could not be found. Use <em>Re-transcribe and redo</em> below to try again.
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Listen</h2>
     <div class="insp-player">

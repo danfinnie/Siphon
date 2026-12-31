@@ -462,8 +462,8 @@ class TestDetectAdsClaude:
         assert detect_ads_claude("t", "p") == {"segments": []}
 
     @patch("siphon.ad_detect.subprocess.run")
-    def test_transcript_uses_the_original_claude_format(self, mock_run):
-        """Claude gets the same M:SS segment format it always had."""
+    def test_transcript_times_are_plain_seconds(self, mock_run):
+        """M:SS was rounded down to whole seconds, and was once read back as minutes."""
         seen = {}
 
         def fake_run(cmd, **kwargs):
@@ -472,7 +472,8 @@ class TestDetectAdsClaude:
 
         mock_run.side_effect = fake_run
         detect_ads_claude("t", "p", segments=[{"start": 65.0, "end": 130.5, "text": "hello"}])
-        assert "SEGMENTS (for understanding content):\n[1:05-2:10] hello" in seen["prompt"]
+        assert "65.0" in seen["prompt"] and "130.5" in seen["prompt"]
+        assert "1:05" not in seen["prompt"]
 
     @patch("siphon.ad_detect.subprocess.run")
     def test_bad_json_raises(self, mock_run):

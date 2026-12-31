@@ -8,6 +8,7 @@ strike logic does not care which one ran.
 
 from __future__ import annotations
 
+import bisect
 import json
 import logging
 import os
@@ -226,12 +227,9 @@ def _full_prompt(
     segments: list | None,
     title: str | None,
     feed_name: str | None,
-    formatter=None,
 ) -> str:
     """Prompt + episode context + dual-format transcript, as sent to either provider."""
-    formatted = (formatter or build_transcript_for_llm)(
-        transcript_text, segments or [], words,
-    )
+    formatted = build_transcript_for_llm(transcript_text, segments or [], words)
     context = ""
     if feed_name or title:
         context = "EPISODE CONTEXT:\n"
@@ -252,12 +250,29 @@ def detect_ads(
     title: str | None = None,
     feed_name: str | None = None,
 ) -> dict[str, Any]:
-    """Detect ad segments with whichever provider ``llm_config.provider`` names.
+    """Detect ad segments, then double-check the answer (see ``_recheck``).
 
     The provider is read at call time, so episodes already queued for ad
     detection go to whatever provider is configured when their turn comes.
     """
     llm_config = llm_config or LLMConfig()
+    result = _detect_once(transcript_text, prompt, llm_config, words, segments, title, feed_name)
+    found = [s for s in result.get("segments") or [] if isinstance(s, dict)]
+    if llm_config.recheck_missed_ads and segments:
+        found = _recheck(found, prompt, llm_config, words, segments, title, feed_name)
+    return {**result, "segments": end_after_last_word(found, words)}
+
+
+def _detect_once(
+    transcript_text: str,
+    prompt: str,
+    llm_config: LLMConfig,
+    words: list | None = None,
+    segments: list | None = None,
+    title: str | None = None,
+    feed_name: str | None = None,
+) -> dict[str, Any]:
+    """One request to the configured provider."""
     if llm_config.provider == "gemini":
         return detect_ads_gemini(
             transcript_text, prompt,
@@ -272,6 +287,135 @@ def detect_ads(
         effort=llm_config.claude_effort,
         words=words, segments=segments, title=title, feed_name=feed_name,
     )
+
+
+# ------------------------------------------------------------------ #
+# Checking the answer
+# ------------------------------------------------------------------ #
+
+# How sponsor reads open. On its own this also matches a host talking about sponsors, so it only
+# counts when an offer or web address follows within CUE_OFFER_SECONDS.
+_SPONSOR_CUE_RE = re.compile(
+    r"support for (?:this|the|our|today'?s) (?:show|podcast|episode|program) (?:comes|is provided)"
+    r"|this (?:episode|show|podcast|message)[^.]{0,45}(?:brought to you|sponsored|comes from)"
+    r"|is (?:brought to you|sponsored) by|today'?s sponsor|word from our sponsor",
+    re.IGNORECASE,
+)
+_OFFER_RE = re.compile(
+    r"(?:\.com|dot com|\.ai|\.org) ?(?:/|slash)|promo code|use code|terms (?:and conditions )?apply"
+    r"|\d+% off|free trial|(?:visit|go to|head to) [\w .-]{2,25}(?:\.com|dot com)",
+    re.IGNORECASE,
+)
+CUE_OFFER_SECONDS = 120
+MAX_RECHECKS = 6                # per episode, so a strange transcript can't run up the bill
+
+_MISSED_NOTE = """
+
+SECOND LOOK: the transcript below is only an excerpt ({start:.0f}s to {end:.0f}s of the episode). It
+contains a line that sounds like the start of a sponsor read, but a first pass flagged nothing there.
+Apply the same rules to this excerpt. If it is not an ad, return {{"segments": []}}."""
+
+_SPLIT_NOTE = """
+
+SECOND LOOK: the transcript below is only an excerpt ({start:.0f}s to {end:.0f}s of the episode). A
+first pass returned most of it as one very long block. For this answer, do NOT join neighbours: return
+every ad, pitch or credits passage as its own segment, and leave out any real show content between them."""
+
+
+def _seg_range(seg: dict) -> tuple[float, float] | None:
+    try:
+        start, end = float(seg["start"]), float(seg["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (start, end) if end > start else None
+
+
+def find_missed_cues(segments: list[dict], found: list[dict]) -> list[float]:
+    """Start times of sponsor openings in the transcript that no detected segment covers."""
+    ranges = [r for r in map(_seg_range, found) if r]
+    cues = []
+    for i, seg in enumerate(segments):
+        start = seg["start"]
+        # The opening is often split over two transcript lines
+        text = " ".join(s["text"] for s in segments[i:i + 2])
+        match = _SPONSOR_CUE_RE.search(text)
+        if not match or match.start() >= len(seg["text"]):
+            continue
+        if any(a < start + 20 and b > start for a, b in ranges):
+            continue
+        following = " ".join(s["text"] for s in segments[i:] if s["start"] <= start + CUE_OFFER_SECONDS)
+        if _OFFER_RE.search(following):
+            cues.append(start)
+    return cues
+
+
+def _recheck(found, prompt, llm_config, words, segments, title, feed_name) -> list[dict]:
+    """Ask again about blocks over the length limit and sponsor openings nobody flagged.
+
+    Failures here never lose the first answer: the stretch is simply left as it was.
+    """
+    jobs = []       # (start, end, note, the over-long segment being replaced or None)
+    for seg in found:
+        rng = _seg_range(seg)
+        if rng and rng[1] - rng[0] > llm_config.max_segment_duration:
+            jobs.append((rng[0] - 5, rng[1] + 5, _SPLIT_NOTE, seg))
+    windows: list[list[float]] = []
+    for cue in find_missed_cues(segments, found):
+        if windows and cue - 45 <= windows[-1][1]:
+            windows[-1][1] = cue + 240
+        else:
+            windows.append([cue - 45, cue + 240])
+    jobs += [(a, b, _MISSED_NOTE, None) for a, b in windows]
+    if len(jobs) > MAX_RECHECKS:
+        logger.warning("%d stretches look worth a second look, checking the first %d", len(jobs), MAX_RECHECKS)
+
+    result = list(found)
+    for start, end, note, replaced in jobs[:MAX_RECHECKS]:
+        lines = [s for s in segments if s["end"] > start and s["start"] < end]
+        if not lines:
+            continue
+        # Whole lines only, so the limits below are the times the model really saw
+        start, end = lines[0]["start"], lines[-1]["end"]
+        excerpt_words = [w for w in words if start <= w["start"] < end] if words else None
+        try:
+            answer = _detect_once(
+                " ".join(s["text"] for s in lines), prompt + note.format(start=start, end=end),
+                llm_config, excerpt_words, lines, title, feed_name,
+            )
+        except LLMError as exc:
+            logger.warning("Second look at %.0f-%.0fs failed, keeping the first answer: %s", start, end, exc)
+            continue
+        extra = []
+        for seg in answer.get("segments") or []:
+            rng = _seg_range(seg) if isinstance(seg, dict) else None
+            # Times outside the excerpt are a misread clock, not an ad
+            if rng and rng[0] >= start - 1 and rng[1] <= end + 1:
+                extra.append({**seg, "start": rng[0], "end": rng[1], "second_look": True})
+        logger.info("Second look at %.0f-%.0fs: %d segments", start, end, len(extra))
+        if extra and replaced is not None:
+            result = [s for s in result if s is not replaced]
+        result += extra
+    return sorted(result, key=lambda s: (_seg_range(s) or (0.0, 0.0))[0])
+
+
+def end_after_last_word(found: list[dict], words: list | None) -> list[dict]:
+    """Move each segment's end to the end of its last word.
+
+    The model is shown when each word *starts*, so "ends at the last word" comes back as the
+    moment that word begins, and the cut left the word itself in the episode.
+    """
+    if not words:
+        return found
+    starts = [w["start"] for w in words]
+    result = []
+    for seg in found:
+        rng = _seg_range(seg)
+        if rng:
+            i = bisect.bisect_right(starts, rng[1] + 0.02) - 1
+            if i >= 0 and words[i]["end"] > rng[1]:
+                seg = {**seg, "end": words[i]["end"]}
+        result.append(seg)
+    return result
 
 
 # ------------------------------------------------------------------ #
@@ -375,54 +519,6 @@ _CLAUDE_TRANSIENT_RE = re.compile(
 _STDIN_RACE_MARKER = "no stdin data received"
 
 
-def build_transcript_for_claude(
-    transcript_text: str,
-    segments: list,
-    words: list | None,
-) -> str:
-    """Build a dual-format transcript for Claude with segments and word timestamps.
-
-    This is the format the Claude CLI path used before Gemini was added, kept
-    unchanged so Claude ad detection behaves exactly as it did then.  (Gemini
-    gets :func:`build_transcript_for_llm`, which gives segment times in seconds.)
-
-    When word timestamps are available, produces:
-        SEGMENTS (for understanding content):
-        [0:00-0:45] Welcome to the show...
-        ...
-
-        WORD TIMESTAMPS (for precise cut points):
-        0.00 Welcome
-        0.31 to
-        ...
-
-    When words are not available, falls back to segment-only format.
-    """
-    parts = []
-
-    # Format segments as [M:SS-M:SS] text
-    if segments:
-        parts.append("SEGMENTS (for understanding content):")
-        for seg in segments:
-            start_m, start_s = divmod(int(seg["start"]), 60)
-            end_m, end_s = divmod(int(seg["end"]), 60)
-            parts.append(f"[{start_m}:{start_s:02d}-{end_m}:{end_s:02d}] {seg['text']}")
-        parts.append("")
-
-    # Format word-level timestamps if available
-    if words:
-        parts.append("WORD TIMESTAMPS (for precise cut points):")
-        for w in words:
-            parts.append(f"{w['start']:.2f} {w['word']}")
-        parts.append("")
-
-    if parts:
-        return "\n".join(parts)
-
-    # Ultimate fallback: just use the raw text
-    return transcript_text
-
-
 def _cli_creationflags() -> int:
     """Process-creation flags for the CLI subprocess.
 
@@ -483,8 +579,7 @@ def detect_ads_claude(
     Raises :class:`LLMAuthError` (CLI logged out) / :class:`LLMTransientError`
     (overload, usage limit, stdin race) / :class:`LLMError`.
     """
-    full_prompt = _full_prompt(transcript_text, prompt, words, segments, title, feed_name,
-                               formatter=build_transcript_for_claude)
+    full_prompt = _full_prompt(transcript_text, prompt, words, segments, title, feed_name)
 
     cmd = [
         "claude",
@@ -586,7 +681,7 @@ def filter_segments(
     segments: list[dict],
     confidence_threshold: float = 0.75,
     min_duration: int = 7,
-    max_duration: int = 300,
+    max_duration: int = 600,
     merge_gap: float = 2.0,
 ) -> tuple[list[dict], list[dict]]:
     """Decide which detected segments to cut.

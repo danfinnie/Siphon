@@ -117,6 +117,7 @@ def _render_episode(request: Request, episode: dict, status_code: int = 200):
         "feed_name": feed,
         "cuts": cuts,
         "summary": inspector.summarize(audit, episode, cuts),
+        "shortfall": inspector.transcript_shortfall(segments, audit.get("original_duration")),
         "flagged": inspector.flagged_not_cut(audit, {
             "confidence_threshold": config.llm.confidence_threshold,
             "min_segment_duration": config.llm.min_segment_duration,

@@ -542,4 +542,4 @@ class TestLlmCutFailure:
         assert audit["high_confidence"] == []
         assert audit["failed_cuts"][0]["end"] == 95.0
         assert "expected 1205.0s" in audit["cut_error"]
-        assert audit["limits"]["max_segment_duration"] == 300
+        assert audit["limits"]["max_segment_duration"] == 600

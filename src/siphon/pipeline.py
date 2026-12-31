@@ -984,6 +984,7 @@ async def _process_one_whisper(ep: dict, config: SiphonConfig, db: Database) -> 
                     None, transcribe, whisper_input,
                     config.llm.whisper_model, config.llm.whisper_device,
                     config.llm.whisper_word_timestamps, config.llm.whisper_workers,
+                    config.llm.whisper_chunk_minutes,
                 ),
                 timeout=WHISPER_TIMEOUT_SECONDS,
             )

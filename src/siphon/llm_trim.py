@@ -79,6 +79,7 @@ def _run_pipeline(
             model_size=llm_config.whisper_model,
             device=llm_config.whisper_device,
             word_timestamps=llm_config.whisper_word_timestamps,
+            chunk_minutes=llm_config.whisper_chunk_minutes,
         )
     finally:
         # Clean up temp audio

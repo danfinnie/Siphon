@@ -52,6 +52,7 @@ llm:
   whisper_model: "base"           # tiny | base | small | medium | large
   whisper_device: "cpu"           # cpu | cuda
   whisper_word_timestamps: true   # word-level timestamps for precise ad cuts
+  whisper_chunk_minutes: 20       # transcribe in pieces this long so long episodes fit in memory (0 = whole file)
   # Ad detection provider: claude | gemini. Switching it also moves episodes
   # already waiting for ad detection; they go to whichever one is set.
   provider: "claude"

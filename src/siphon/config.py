@@ -114,6 +114,9 @@ class LLMConfig(BaseModel):
     whisper_model: str = "base"
     whisper_device: str = "cpu"
     whisper_workers: int = 1
+    # Transcribe in pieces of about this many minutes, so memory use does not grow with episode
+    # length. 0 = the whole file at once.
+    whisper_chunk_minutes: int = 20
     whisper_word_timestamps: bool = True
     word_timestamps_max_minutes: int = 45
     # Which model does ad detection: "claude" (the Claude Code CLI, `claude -p`,

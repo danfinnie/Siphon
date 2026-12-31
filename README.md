@@ -145,6 +145,7 @@ python -m pytest tests/
 | `llm` | `whisper_model` | `base` | Whisper model size (tiny/base/small/medium/large) |
 | `llm` | `whisper_device` | `cpu` | Whisper device (`cpu` or `cuda`) |
 | `llm` | `whisper_workers` | `1` | Concurrent Whisper workers (CPU only, CUDA forced to 1) |
+| `llm` | `whisper_chunk_minutes` | `20` | Transcribe in pieces of about this many minutes, split at a pause, so memory use does not grow with episode length. Lower it on a PC with little memory; `0` = whole file at once |
 | `llm` | `provider` | `claude` | Ad-detection LLM: `claude` (Claude Code CLI) or `gemini` (Gemini API). Episodes already queued go to whichever is set |
 | `llm` | `llm_concurrency` | `3` | Parallel ad-detection requests |
 | `llm` | `claude_model` | `claude-sonnet-4-6` | Claude model for ad detection |

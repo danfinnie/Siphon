@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import tempfile
 import threading
+from collections.abc import Iterator
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -65,14 +68,90 @@ def _get_model(model_size: str, device: str, num_workers: int = 1):
         return _model
 
 
+# ------------------------------------------------------------------ #
+# Reading long episodes in pieces
+# ------------------------------------------------------------------ #
+
+SAMPLE_RATE = 16000        # what Whisper works in
+_SPLIT_SEARCH_SECONDS = 30  # look this far either side of the target for a quiet place to split
+_FRAME = SAMPLE_RATE // 50  # 20 ms loudness frames
+_QUIET_FRAMES = 15          # judge quietness over 0.3 s, so a gap between syllables does not win
+
+
+def _quietest_split(samples, target: int) -> int:
+    """Index near ``target`` in the middle of the quietest 0.3 s, so no word is split."""
+    import numpy as np
+
+    reach = min(_SPLIT_SEARCH_SECONDS * SAMPLE_RATE, target // 4)
+    low = target - reach
+    window = samples[low:target + reach]
+    frames = len(window) // _FRAME
+    if frames <= _QUIET_FRAMES:
+        return target
+    energy = (window[:frames * _FRAME].astype(np.float32).reshape(frames, _FRAME) ** 2).mean(axis=1)
+    smoothed = np.convolve(energy, np.ones(_QUIET_FRAMES) / _QUIET_FRAMES, mode="valid")
+    return low + int(smoothed.argmin()) * _FRAME + (_QUIET_FRAMES * _FRAME) // 2
+
+
+def _audio_pieces(audio_path: str, piece_seconds: float) -> Iterator[tuple[float, Any]]:
+    """Yield ``(start_seconds, samples)`` for consecutive pieces of about ``piece_seconds``.
+
+    One ffmpeg process decodes the file from start to end and is read as needed, so memory stays
+    flat however long the file is. Positions are counted in decoded samples; seeking to each piece
+    instead would drift on variable-bitrate MP3s. The last piece can be up to 1.5 times as long,
+    which avoids a tiny leftover.
+    """
+    import numpy as np
+
+    target = int(piece_seconds * SAMPLE_RATE)
+    limit = target * 3 // 2
+    cmd = [
+        "ffmpeg", "-v", "error", "-i", audio_path,
+        "-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
+    ]
+    # stderr goes to a file: an unread pipe could fill up and block ffmpeg
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+        try:
+            position = 0
+            pending = np.empty(0, dtype=np.int16)
+            while True:
+                data = proc.stdout.read((limit - len(pending)) * 2)
+                data = data[:len(data) - len(data) % 2]
+                pending = np.concatenate([pending, np.frombuffer(data, dtype="<i2")])
+                at_end = len(pending) < limit
+                if at_end and proc.wait() != 0:
+                    errors.seek(0)
+                    message = errors.read().decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"ffmpeg could not decode {audio_path}: {message[-300:]}")
+                split = len(pending) if at_end else _quietest_split(pending, target)
+                if split:
+                    yield position / SAMPLE_RATE, pending[:split].astype(np.float32) / 32768.0
+                if at_end:
+                    return
+                position += split
+                pending = pending[split:].copy()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+
 def transcribe(
     audio_path: str,
     model_size: str = "base",
     device: str = "cpu",
     word_timestamps: bool = True,
     num_workers: int = 1,
+    chunk_minutes: float = 20,
 ) -> dict[str, Any]:
     """Transcribe an audio file using faster-whisper.
+
+    The audio is transcribed in pieces of about ``chunk_minutes``, split at a quiet moment, and the
+    timestamps are put back on the full file's timeline. faster-whisper prepares whatever it is
+    given in one go (about 1.2 GB per hour of audio for one array alone), so handing it a whole
+    three-hour episode can run out of memory. ``chunk_minutes=0`` hands over the whole file.
 
     Returns a dict with:
         {
@@ -91,40 +170,59 @@ def transcribe(
     model = _get_model(model_size, device, num_workers)
 
     logger.info("Transcribing %s (word_timestamps=%s)", audio_path, word_timestamps)
-    segments_iter, info = model.transcribe(
-        audio_path, beam_size=5, word_timestamps=word_timestamps,
-    )
 
     segments = []
     words = []
     full_text_parts = []
-    for seg in segments_iter:
-        segments.append({
-            "start": round(seg.start, 2),
-            "end": round(seg.end, 2),
-            "text": seg.text.strip(),
-        })
-        full_text_parts.append(seg.text.strip())
+    duration = 0.0
+    language = None
 
-        # Extract word-level timestamps when available
-        if word_timestamps and hasattr(seg, "words") and seg.words:
-            for w in seg.words:
-                words.append({
-                    "word": w.word,
-                    "start": round(w.start, 2),
-                    "end": round(w.end, 2),
-                })
+    pieces = _audio_pieces(audio_path, chunk_minutes * 60) if chunk_minutes > 0 else [(0.0, audio_path)]
+    for offset, audio in pieces:
+        # Later pieces reuse the first one's language, as Whisper does within a single file
+        segments_iter, info = model.transcribe(
+            audio, beam_size=5, word_timestamps=word_timestamps, language=language,
+        )
+        language = info.language
+        piece_end = offset + info.duration
+        duration = piece_end
+        if offset:
+            logger.info("Transcribing %s: continuing from %.0f min", audio_path, offset / 60)
+
+        def on_timeline(seconds: float) -> float:
+            # Whisper pads the last window, so a time can land just past the end of the piece
+            return round(min(offset + seconds, piece_end), 2)
+
+        for seg in segments_iter:
+            segments.append({
+                "start": on_timeline(seg.start),
+                "end": on_timeline(seg.end),
+                "text": seg.text.strip(),
+            })
+            full_text_parts.append(seg.text.strip())
+
+            # Extract word-level timestamps when available
+            if word_timestamps and hasattr(seg, "words") and seg.words:
+                for w in seg.words:
+                    words.append({
+                        "word": w.word,
+                        "start": on_timeline(w.start),
+                        "end": on_timeline(w.end),
+                    })
+
+    if language is None:
+        raise RuntimeError(f"No audio could be decoded from {audio_path}")
 
     full_text = " ".join(full_text_parts)
     logger.info(
         "Transcribed %s: %d segments, %d words, %.1f seconds, language=%s",
-        audio_path, len(segments), len(words), info.duration, info.language,
+        audio_path, len(segments), len(words), duration, language,
     )
 
     return {
         "segments": segments,
         "words": words,
         "text": full_text,
-        "language": info.language,
-        "duration": info.duration,
+        "language": language,
+        "duration": duration,
     }

@@ -85,6 +85,20 @@ class TestFeedsPage:
         assert "test-feed" in resp.text
         assert "youtube" in resp.text
 
+    async def test_disk_used_counts_everything_the_feed_keeps(self, client, config):
+        folder = os.path.join(config.storage.download_dir, "test-feed")
+        os.makedirs(folder)
+        for name, megabytes in (("ep.mp3", 2), ("ep.orig.mp3", 3), ("ep_transcript.json", 1)):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.truncate(megabytes * 1024 * 1024)
+        text = (await client.get("/ui/feeds")).text
+        assert 'data-disk="6.0"' in text          # what the sort uses
+        assert "6.0 MB" in text                   # what the card shows
+        assert "Disk Used</button>" in text
+
+    async def test_a_feed_with_no_downloads_uses_no_disk(self, client):
+        assert 'data-disk="0.0"' in (await client.get("/ui/feeds")).text
+
 
 class TestAddFeed:
     async def test_add_page_loads(self, client):

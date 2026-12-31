@@ -35,6 +35,22 @@ def transcript_path(download_dir: str, feed_name: str, video_id: str) -> str:
     return os.path.join(download_dir, feed_name, f"{safe_id}_transcript.json")
 
 
+def feed_disk_bytes(download_dir: str, feed_name: str) -> int:
+    """Bytes a feed really takes up on disk: episodes, kept originals, transcripts, everything."""
+    total = 0
+    try:
+        with os.scandir(os.path.join(download_dir, feed_name)) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_file():
+                        total += entry.stat().st_size
+                except OSError:
+                    continue  # deleted while we were looking
+    except OSError:
+        return 0  # nothing downloaded yet
+    return total
+
+
 def remove_extras(download_dir: str, episode: dict) -> None:
     """Delete an episode's kept original and transcript, ignoring files that are not there."""
     paths = []

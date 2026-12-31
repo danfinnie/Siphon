@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from siphon.config import FeedConfig, SiphonConfig, resolve_feed
 from siphon.db import Database
+from siphon.episode_files import feed_disk_bytes
 
 router = APIRouter(prefix="/ui")
 
@@ -132,7 +133,7 @@ def _get_feed_display(request: Request) -> list[dict]:
         dl_active = 0
         sb_cuts_total = 0
         llm_cuts_total = 0
-        disk_bytes = 0
+        disk_bytes = feed_disk_bytes(config.storage.download_dir, fc.name)
         crap_filtered = 0
         time_saved_secs = 0.0
         source_count = len(episodes)
@@ -158,9 +159,6 @@ def _get_feed_display(request: Request) -> list[dict]:
                 dl_active += 1
             sb_cuts_total += ep.get("sb_cuts_applied") or 0
             llm_cuts_total += ep.get("llm_cuts_applied") or 0
-            # Disk usage: sum file_size for non-pruned, non-filtered episodes
-            if s not in ("filtered", "pruned"):
-                disk_bytes += ep.get("file_size") or 0
             # Crap filtered: filtered by anything except date
             if s == "filtered" and ep.get("filter_reason") not in (None, "too_old", "unknown_date"):
                 crap_filtered += 1
